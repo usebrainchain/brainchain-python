@@ -228,8 +228,12 @@ def _post_task(config: dict[str, Any], body: bytes) -> dict[str, Any]:
     except Exception:
         return posted
 
-    # 400 and 402 come before the payment is settled.
-    if response.status_code in (400, 402):
+    # A 400 comes before the payment is settled. A 402 can also answer a
+    # settlement BrainChain could not confirm and still holds as an order.
+    refused = response.status_code == 400 or (
+        response.status_code == 402 and _never_charged(order)
+    )
+    if refused:
         refusal = _error_text(response)
         if any(code in refusal for code in UNFUNDED):
             price = int(offer["amount"]) / 10**6
@@ -243,6 +247,15 @@ def _post_task(config: dict[str, Any], body: bytes) -> dict[str, Any]:
     posted["settled"] = response.status_code == 202
 
     return posted
+
+
+def _never_charged(order: str) -> bool:
+    """Whether BrainChain holds no order for the payment, or gave it up."""
+    status, view = _read_order(f"{BRAINCHAIN_URL}/x402/tasks/{order}")
+
+    return (status == 404 and "error" in view) or (
+        status == 200 and view.get("state") == "failed"
+    )
 
 
 def _post(
@@ -374,7 +387,7 @@ def _wait_for_outcome(posted: dict[str, Any], wait_seconds: int) -> dict[str, An
         if remaining <= 0:
             waiting_on = (
                 "BrainChain is still working on the task."
-                if status == 200 and view
+                if status == 200 and view and view.get("state") != "unconfirmed"
                 else "BrainChain has not confirmed the payment yet."
             )
             return {

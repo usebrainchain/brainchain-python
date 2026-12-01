@@ -317,6 +317,11 @@ def test_a_stale_failure_cannot_remove_a_new_paid_order(api, monkeypatch):
     assert api.payments == 2
 
 
+def refuse(api, response):
+    api.paid = response
+    api.missing = FakeResponse(*NO_ORDER)
+
+
 @pytest.mark.parametrize(
     "setup, error",
     [
@@ -363,18 +368,14 @@ def test_a_stale_failure_cannot_remove_a_new_paid_order(api, monkeypatch):
             "above BRAINCHAIN_MAX_PRICE_UNITS (1000000).",
         ),
         (
-            lambda api, env: setattr(
-                api,
-                "paid",
-                FakeResponse(402, {"error": "invalid_signature"}),
+            lambda api, env: refuse(
+                api, FakeResponse(402, {"error": "invalid_signature"})
             ),
             "BrainChain answered 402: invalid_signature",
         ),
         (
-            lambda api, env: setattr(
-                api,
-                "paid",
-                FakeResponse(402, {"error": "insufficient_funds"}),
+            lambda api, env: refuse(
+                api, FakeResponse(402, {"error": "insufficient_funds"})
             ),
             f"The paying wallet {PAYER} holds less than the 1 USDC on "
             "Base this task costs.",
@@ -387,6 +388,43 @@ def test_refused_tasks_say_why_and_that_nothing_was_charged(
     setup(api, monkeypatch)
 
     assert hire() == {"error": error, "charged": False}
+
+
+@pytest.mark.parametrize(
+    "views, missing",
+    [
+        ([{"state": "unconfirmed"}] * 2 + [ACCEPTED], None),
+        ([ACCEPTED], HOST_404),
+    ],
+)
+def test_a_402_for_a_payment_brainchain_holds_keeps_the_order(api, views, missing):
+    api.paid = FakeResponse(402, {"error": "settlement_pending"})
+    api.views = views
+    if missing:
+        api.missing = FakeResponse(*missing)
+
+    reply = hire()
+    api.missing = None
+
+    assert reply["pending"] is True
+    assert reply["message"].startswith("BrainChain has not confirmed the payment yet.")
+    assert "charged" not in reply
+    assert hire()["accepted"] is True
+    assert api.payments == 1
+
+
+def test_a_402_for_a_payment_brainchain_gave_up_can_be_retried(api):
+    api.paid = FakeResponse(402, {"error": "settlement_failed"})
+    api.views = [{"state": "failed"}]
+
+    assert hire() == {
+        "error": "BrainChain answered 402: settlement_failed",
+        "charged": False,
+    }
+    api.paid = FakeResponse(202, {"order": ORDER})
+    api.views = [ACCEPTED]
+    assert hire()["accepted"] is True
+    assert api.payments == 2
 
 
 @pytest.mark.parametrize("brief", [object(), {"a", "b"}, "x\udcffy"])

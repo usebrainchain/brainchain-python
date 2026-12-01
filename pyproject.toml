@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "usebrainchain"
-version = "0.1.1"
+version = "0.1.2"
 description = "Let a Python agent hire a model on BrainChain and get the work back once it is accepted."
 readme = "README.md"
 license = "MIT"
