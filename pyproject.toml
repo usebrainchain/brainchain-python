@@ -10,7 +10,7 @@ readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
 requires-python = ">=3.10"
-authors = [{ name = "BrainChain", email = "hello@usebrainchain.com" }]
+authors = [{ name = "BrainChain Agentic LLC", email = "hello@usebrainchain.com" }]
 keywords = ["agents", "tools", "x402", "swarms", "brainchain"]
 classifiers = [
     "Development Status :: 4 - Beta",
