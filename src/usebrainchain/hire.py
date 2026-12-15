@@ -8,12 +8,16 @@ from typing import Any
 
 import requests
 from eth_account import Account
+from eth_account.messages import encode_defunct
 from eth_utils.crypto import keccak
 from x402 import x402ClientSync
 from x402.http import x402HTTPClientSync
 from x402.mechanisms.evm.exact.register import register_exact_evm_client
 
 BRAINCHAIN_URL = "https://brain.usebrainchain.com"
+
+# BrainChain's own chain, which a signed read of an order names.
+BRAINCHAIN_CHAIN_ID = 274663
 
 BRAINCHAIN_PAYMENTS = {
     "base": (
@@ -40,6 +44,9 @@ POLL_SECONDS = 10
 
 # How long a signed payment is valid when the offer names no limit.
 PAYMENT_VALID_SECONDS = 300
+
+# How long one signed read of an order lasts; BrainChain takes at most a day.
+READ_VALID_SECONDS = 600
 
 NOT_TEXT = "title and brief must be text and levels a list of text, in valid UTF-8."
 
@@ -133,7 +140,7 @@ def _hire(
             _orders[key] = posted
 
     try:
-        outcome = _wait_for_outcome(posted, config["wait_seconds"])
+        outcome = _wait_for_outcome(posted, config["payer_key"], config["wait_seconds"])
     except Exception as error:
         return {
             "pending": True,
@@ -231,7 +238,7 @@ def _post_task(config: dict[str, Any], body: bytes) -> dict[str, Any]:
     # A 400 comes before the payment is settled. A 402 can also answer a
     # settlement BrainChain could not confirm and still holds as an order.
     refused = response.status_code == 400 or (
-        response.status_code == 402 and _never_charged(order)
+        response.status_code == 402 and _never_charged(order, config["payer_key"])
     )
     if refused:
         refusal = _error_text(response)
@@ -249,9 +256,9 @@ def _post_task(config: dict[str, Any], body: bytes) -> dict[str, Any]:
     return posted
 
 
-def _never_charged(order: str) -> bool:
+def _never_charged(order: str, payer_key: str) -> bool:
     """Whether BrainChain holds no order for the payment, or gave it up."""
-    status, view = _read_order(f"{BRAINCHAIN_URL}/x402/tasks/{order}")
+    status, view = _read_order(order, payer_key)
 
     return (status == 404 and "error" in view) or (
         status == 200 and view.get("state") == "failed"
@@ -360,17 +367,32 @@ def _pick(offers: list[Any]) -> Any:
     return offers[0]
 
 
-def _wait_for_outcome(posted: dict[str, Any], wait_seconds: int) -> dict[str, Any]:
+def _wait_for_outcome(
+    posted: dict[str, Any], payer_key: str, wait_seconds: int
+) -> dict[str, Any]:
     status_url = f"{BRAINCHAIN_URL}/x402/tasks/{posted['order']}"
     reference = {"order": posted["order"], "status_url": status_url}
     deadline = time.monotonic() + wait_seconds
 
     while True:
-        status, view = _read_order(status_url)
+        status, view = _read_order(posted["order"], payer_key)
         outcome = _outcome(view) if status == 200 and view else None
 
         if outcome:
             return {**outcome, **reference}
+
+        if status == 410:
+            return {
+                "deleted": True,
+                "message": "BrainChain deleted this order's data, at the "
+                "paying wallet's request or once its retention ran out. "
+                "The task's records on chain stay.",
+                **reference,
+            }
+
+        # The read is signed with the paying key, so a refusal will not pass by waiting.
+        if status in (401, 403):
+            raise RuntimeError(f"BrainChain answered {status}: {view.get('error')}")
 
         # BrainChain saves an order before settling it; a host's own 404 proves nothing.
         unrecorded = status == 404 and "error" in view and not posted["settled"]
@@ -448,13 +470,35 @@ def _accepted(result_url: str, task_id: Any) -> dict[str, Any]:
     return {**reply, "result_url": result_url}
 
 
-def _read_order(url: str) -> tuple[int, dict[str, Any]]:
+def _read_order(order: str, payer_key: str) -> tuple[int, dict[str, Any]]:
+    """Read an order as the wallet that paid: BrainChain answers it to that wallet alone."""
     try:
-        response = requests.get(url, timeout=30, allow_redirects=False)
+        response = requests.get(
+            f"{BRAINCHAIN_URL}/x402/tasks/{order}",
+            headers=_signed_read(order, payer_key),
+            timeout=30,
+            allow_redirects=False,
+        )
     except requests.RequestException:
         return 0, {}
 
     return response.status_code, _json_body(response)
+
+
+def _signed_read(order: str, payer_key: str) -> dict[str, str]:
+    """Sign a read of the order with the paying wallet (EIP-191), valid for READ_VALID_SECONDS."""
+    order = order.lower()
+    expires = int(time.time()) + READ_VALID_SECONDS
+    message = (
+        f"BrainChain read v1\nchain {BRAINCHAIN_CHAIN_ID}\norder {order}\n"
+        f"route GET /x402/tasks/{order}\nexpires {expires}"
+    )
+    signed = Account.from_key(payer_key).sign_message(encode_defunct(text=message))
+
+    return {
+        "x-brainchain-signature": "0x" + bytes(signed.signature).hex(),
+        "x-brainchain-expires": str(expires),
+    }
 
 
 def _error_text(response: requests.Response) -> str:
