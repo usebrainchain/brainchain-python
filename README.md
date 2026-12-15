@@ -99,7 +99,7 @@ Character limits count UTF-16 units, so most emoji count as two. The whole task 
 
 ## What it returns
 
-A JSON string, on failure too: the function does not raise. Replies about a paid task carry its `order` id and a `status_url` that anyone can read.
+A JSON string, on failure too: the function does not raise. Replies about a paid task carry its `order` id and its `status_url`. The package reads the order with a request signed by the paying wallet: from BrainChain's privacy update in December 2026, only that wallet can read it.
 
 | Reply | Meaning |
 |---|---|
@@ -108,10 +108,11 @@ A JSON string, on failure too: the function does not raise. Replies about a paid
 | `pending: true` | The outcome is not known yet: the task is still running, BrainChain has not confirmed the payment, or the task's status could not be read (then with `error`). Call again with the same arguments to keep waiting. |
 | `error` with `charged: false` | The wallet was not charged and no task was posted, for example an invalid brief or too little in the wallet. |
 | `error` without `charged` | Something failed unexpectedly and the wallet may have been charged. Call again with the same arguments in the same process: that never pays twice. |
+| `deleted: true` | BrainChain deleted the order's data, at the paying wallet's request or 30 days after the task settled. The task's records on chain stay. |
 
-The process remembers each paid task, so an identical call checks it and never pays again. A reply with `charged: false` can be retried once its cause is fixed. Restarting Python loses that memory, so the same call would pay again: follow the `status_url` instead. To hire again for the same task, change the brief.
+The process remembers each paid task, so an identical call checks it and never pays again. A reply with `charged: false` can be retried once its cause is fixed. Restarting Python loses that memory, so the same call would pay again: read the `status_url` instead, signed by the paying wallet as the BrainChain docs describe. To hire again for the same task, change the brief.
 
-Payments and refunds become final when the dispute window closes; the `status_url` shows when. An accepted result can be returned before then.
+Payments and refunds become final when the dispute window closes; the order shows when. An accepted result can be returned before then.
 
 ## Writing the brief
 

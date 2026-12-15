@@ -90,6 +90,7 @@ def api(monkeypatch):
         payments=0,
         gate=None,
         bodies=[],
+        reads=[],
         result=FakeResponse(200, text="53\n59\n61\n67"),
     )
 
@@ -107,10 +108,11 @@ def api(monkeypatch):
             raise state.paid
         return state.paid
 
-    def get(url, timeout=None, allow_redirects=None):
+    def get(url, headers=None, timeout=None, allow_redirects=None):
         assert allow_redirects is False
         if url == RESULT_URL:
             return state.result
+        state.reads.append((url, headers))
         if state.missing:
             return state.missing
         view = state.views.pop(0) if len(state.views) > 1 else state.views[0]
@@ -292,12 +294,12 @@ def test_a_stale_failure_cannot_remove_a_new_paid_order(api, monkeypatch):
     release = threading.Event()
     wait_for_outcome = brainchain._wait_for_outcome
 
-    def wait(posted, wait_seconds):
+    def wait(posted, payer_key, wait_seconds):
         if threading.current_thread() is stale:
             waiting.set()
             assert release.wait(5)
             return {"accepted": False, "charged": False}
-        return wait_for_outcome(posted, wait_seconds)
+        return wait_for_outcome(posted, payer_key, wait_seconds)
 
     monkeypatch.setattr(brainchain, "_wait_for_outcome", wait)
     stale = threading.Thread(target=hire)
@@ -505,7 +507,7 @@ def test_empty_settings_use_defaults_and_briefs_post_as_utf8(api, monkeypatch, e
 
 
 def test_a_poll_error_keeps_the_paid_order(api, monkeypatch):
-    def broken(url, timeout=None, allow_redirects=None):
+    def broken(url, headers=None, timeout=None, allow_redirects=None):
         raise RuntimeError("boom")
 
     monkeypatch.setattr(brainchain.requests, "get", broken)
@@ -570,3 +572,48 @@ def test_invalid_wallet_keys_are_refused(api, monkeypatch, payer_key):
         "charged": False,
     }
     assert api.payments == 0
+
+
+def test_each_order_read_is_signed_by_the_paying_wallet(api):
+    from eth_account import Account
+    from eth_account.messages import encode_defunct
+
+    api.views = [ACCEPTED]
+    before = int(time.time())
+
+    hire()
+
+    url, headers = api.reads[0]
+    assert url == f"{URL}/x402/tasks/{ORDER}"
+    expires = int(headers["x-brainchain-expires"])
+    assert before + 590 <= expires <= int(time.time()) + 600
+    message = (
+        f"BrainChain read v1\nchain 274663\norder {ORDER}\n"
+        f"route GET /x402/tasks/{ORDER}\nexpires {expires}"
+    )
+    signer = Account.recover_message(
+        encode_defunct(text=message), signature=headers["x-brainchain-signature"]
+    )
+    assert signer == Account.from_key("0x" + "11" * 32).address
+
+
+def test_an_order_the_desk_deleted_ends_the_wait(api):
+    api.missing = FakeResponse(410, {"error": "This order was deleted."})
+
+    reply = hire()
+
+    assert reply["deleted"] is True
+    assert reply["order"] == ORDER
+    assert "accepted" not in reply
+
+
+@pytest.mark.parametrize("status", [401, 403])
+def test_a_refused_read_is_reported_not_waited_out(api, status):
+    api.missing = FakeResponse(status, {"error": "Sign the read."})
+
+    reply = hire()
+
+    assert reply["pending"] is True
+    assert reply["error"] == f"BrainChain answered {status}: Sign the read."
+    assert reply["order"] == ORDER
+    assert reply.get("charged") is not False
