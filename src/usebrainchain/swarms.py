@@ -242,11 +242,10 @@ def hire_swarm(
     If BrainChain is still checking the payment when
     BRAINCHAIN_WAIT_SECONDS runs out, or its answer to the payment was
     lost or does not say whether anything was charged, the swarm comes
-    back with state unconfirmed. An identical call in this process pays
-    nothing while
-    that payment may still land, or for 15 minutes after it was made:
-    it returns the same swarm, with duplicate True. After that, an
-    identical call hires a new swarm.
+    back with state unconfirmed. While that payment may still land, and
+    for 15 minutes after it was made, an identical call in this process
+    pays nothing and returns the same swarm, with duplicate True. After
+    that, an identical call hires a new swarm.
 
     Args:
         title: One line naming the job, up to 120 characters.

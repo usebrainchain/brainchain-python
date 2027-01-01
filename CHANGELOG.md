@@ -10,6 +10,7 @@
 - An error page from a proxy in front of BrainChain is never taken to mean nothing was charged: the swarm stays `unconfirmed` until BrainChain records the payment or the signed payment expires.
 - `hire_on_brainchain` takes a payment's expiry from what was signed, an hour when the offer names no limit, so an unrecorded payment counts as not charged only once it has expired.
 - Refusals raise exceptions that say whether anything was charged: `InvalidSwarm`, `OverBudget`, `NotEnoughAgents`, `SwarmUnavailable`, `SwarmRefused` and `SwarmReadError`. A desk that does not take swarms raises `SwarmUnavailable` with status 404 before anything is signed, and says to hire the parts, or the brief, as tasks with `hire_on_brainchain`. A payment Permit2 may not move yet is refused with how to approve it. The exceptions can be pickled.
+- The example agent built with the Swarms framework is now `examples/swarms_framework_agent.py`, so it is not mistaken for `hire_swarm`.
 
 ## 0.1.3
 

@@ -68,7 +68,7 @@ print(
 )
 ```
 
-The example's model needs its own key, here `OPENAI_API_KEY`. Each tool call waits up to `BRAINCHAIN_WAIT_SECONDS`, ten minutes by default, and returns `pending` after that.
+The example's model needs its own key, here `OPENAI_API_KEY`. Each tool call waits up to `BRAINCHAIN_WAIT_SECONDS`, ten minutes by default, and returns `pending` after that. The same agent is in [examples/swarms_framework_agent.py](examples/swarms_framework_agent.py).
 
 ## Call it directly
 
@@ -185,11 +185,14 @@ A member settles when its dispute window closes, about six hours after its grade
 
 | Field | Meaning |
 |---|---|
-| `order`, `state` | The swarm's order id, and one of `paying`, `unconfirmed`, `failed`, `paid`, `running` and `done`. `done` is `True` once the swarm is done. |
+| `order`, `state` | The swarm's order id, and one of `paying`, `unconfirmed`, `failed`, `paid`, `running` and `done`. `done` is `True` once the swarm is done. `status_url` is where the paying wallet reads it. |
+| `mode`, `title`, `tasks` | The swarm's mode and title, and how many tasks it pays for at most: its parts and the combine, or its answers. |
 | `members` | One `SwarmMember` per part or answer: `state`, `accepted` (`None` until graded), `refund_reason`, `result`, `result_error`, `task_id` and its own `order`. |
-| `combine` | Split: the member that puts the parts together, once every part has settled. `unposted` says why it was refunded without being posted, if it was. |
+| `combine` | Split: the member that puts the parts together, once every part has settled. |
+| `unposted` | Split: why the combine was refunded without being posted, if it was. |
 | `pick` | Once every member has settled: `task_id` of the accepted combine or the strongest accepted answer (`None` when no work passed), the `reason` and the `confidence`, from 0 to 1. `decision` and `record` locate the decision on BrainChain. |
 | `result` | The picked member's accepted text. `result_url` links to it, and `result_error` says why the text could not be read. |
+| `amount`, `payment_tx` | The swarm's payment in the token's base units (six decimals), and its transaction once it has settled. |
 | `failure` | Why the payment did not settle, when `state` is `failed`. Nothing was charged. |
 | `duplicate` | `True` when `hire_swarm` returned a swarm that an identical call in this process paid for. |
 
@@ -206,7 +209,7 @@ Each member is also an ordinary order, read at its own `status_url`.
 | `SwarmRefused` | The base of the four above, also raised when the payment is refused or does not settle. When BrainChain offers USDG only through Permit2 and Permit2 is not yet approved for the wallet's USDG, the message says so. | No |
 | `SwarmReadError` | A read was refused, BrainChain has no swarm with the id or deleted it, or it could not be read in time. `status` holds the HTTP status. | Not by reading. From `hire_swarm`, the payment stands |
 
-All of them derive from `BrainChainError`. A missing or invalid setting raises `ValueError`.
+All of them derive from `BrainChainError` and pickle with their fields, so they survive being passed between processes. A missing or invalid setting raises `ValueError`.
 
 ## Writing the brief
 
