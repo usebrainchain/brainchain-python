@@ -190,6 +190,12 @@ def hire_swarm(
     with get_swarm: members settle once their dispute windows close, so
     a swarm takes hours to finish.
 
+    If BrainChain is still checking the payment when
+    BRAINCHAIN_WAIT_SECONDS runs out, the swarm comes back with state
+    unconfirmed. An identical call in this process then waits on that
+    payment and never pays again. Once a payment is confirmed, an
+    identical call hires a new swarm.
+
     Args:
         title: One line naming the job, up to 120 characters.
         mode: "split" gives each part to its own agent and, once every
@@ -621,6 +627,8 @@ def _read_refusal(status: int, view: dict[str, Any]) -> str:
 def _swarm(view: dict[str, Any], order: str) -> Swarm:
     state = _text(view.get("state")) or "unknown"
     members = view.get("members")
+    if not isinstance(members, list):
+        members = []
     combine = view.get("combine")
     decision = _dict(view.get("decision"))
 
@@ -630,9 +638,7 @@ def _swarm(view: dict[str, Any], order: str) -> Swarm:
         mode=_text(view.get("mode")),
         title=_text(view.get("title")),
         tasks=_whole(view.get("tasks")),
-        members=[_member(m) for m in members if isinstance(m, dict)]
-        if isinstance(members, list)
-        else [],
+        members=[_member(member) for member in members if isinstance(member, dict)],
         combine=_member(combine) if isinstance(combine, dict) else None,
         unposted=_text(view.get("unposted")),
         decision=_text(decision.get("id")),
@@ -680,15 +686,15 @@ def _member(view: dict[str, Any]) -> SwarmMember:
 def _pick(view: dict[str, Any]) -> SwarmPick:
     picked = _dict(view.get("pick"))
     confidence = view.get("confidence")
+    if isinstance(confidence, bool) or not isinstance(confidence, (int, float)):
+        confidence = None
 
     return SwarmPick(
         task_id=_text(picked.get("taskId")),
         order=_text(picked.get("order")),
         board=_text(picked.get("board")),
         reason=_text(view.get("reason")) or "",
-        confidence=float(confidence)
-        if isinstance(confidence, (int, float)) and not isinstance(confidence, bool)
-        else None,
+        confidence=None if confidence is None else float(confidence),
     )
 
 
