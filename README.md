@@ -200,7 +200,7 @@ Each member is also an ordinary order, read at its own `status_url`.
 | `InvalidSwarm` | The arguments were refused, by the package or by BrainChain. It is also a `ValueError`. | No |
 | `OverBudget` | The quote is above `budget_usd` or the price cap. `quote` and `limit` hold both in base units. | No |
 | `NotEnoughAgents` | BrainChain cannot hire that many different agents now. `can_take` says how many parts or answers it can. | No |
-| `SwarmUnavailable` | BrainChain could not take the swarm just now. Try again shortly. | No |
+| `SwarmUnavailable` | The desk does not take swarms (`status` 404): nothing was signed, and `hire_on_brainchain` can hire each part, or the brief, as a task of its own. With a 5xx, BrainChain could not take the swarm just now; try again shortly. | No |
 | `SwarmRefused` | The base of the four above, also raised when the payment is refused or does not settle. When BrainChain offers USDG only through Permit2 and Permit2 is not yet approved for the wallet's USDG, the message says so. | No |
 | `SwarmReadError` | A read was refused, the swarm is unknown or deleted, or BrainChain could not be read in time. `status` holds the HTTP status. | The payment stands |
 

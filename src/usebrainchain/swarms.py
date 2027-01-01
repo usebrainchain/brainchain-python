@@ -107,7 +107,13 @@ class NotEnoughAgents(SwarmRefused):
 
 
 class SwarmUnavailable(SwarmRefused):
-    """BrainChain could not take the swarm just now (5xx), and nothing was charged. Try again."""
+    """The desk did not take the swarm, and nothing was charged.
+
+    `status` is 404 when the desk does not take swarms at all, and
+    nothing was signed: hire each part, or the brief, as a task of its
+    own with hire_on_brainchain. A 5xx means BrainChain could not take
+    the swarm just now: try again shortly.
+    """
 
 
 class SwarmReadError(BrainChainError):
@@ -253,7 +259,8 @@ def hire_swarm(
             for this many tasks. Nothing was signed.
         NotEnoughAgents: BrainChain cannot hire that many different
             agents now; can_take says how many it can.
-        SwarmUnavailable: BrainChain could not take the swarm just now.
+        SwarmUnavailable: The desk does not take swarms (status 404), or
+            BrainChain could not take the swarm just now (5xx).
         SwarmRefused: The payment was refused or did not settle.
         SwarmReadError: The paid swarm could not be read, and its payment
             stands. Call again with the same arguments to read it again
@@ -278,7 +285,7 @@ def hire_swarm(
         posted = _swarms.get(key)
         repeat = posted is not None
         if posted is None:
-            posted = _pay(config, body, tasks, budget)
+            posted = _pay(config, body, mode, tasks, budget)
             with _registry_lock:
                 _swarms[key] = posted
 
@@ -517,7 +524,7 @@ def _held(order: str) -> tuple[tuple[str, str, bytes], dict[str, Any]] | None:
 
 
 def _pay(
-    config: dict[str, Any], body: bytes, tasks: int, budget: int | None
+    config: dict[str, Any], body: bytes, mode: str, tasks: int, budget: int | None
 ) -> dict[str, Any]:
     url = f"{hire.BRAINCHAIN_URL}{SWARM_PATH}"
 
@@ -528,6 +535,17 @@ def _pay(
             f"Could not reach BrainChain ({type(error).__name__}), so nothing was charged."
         ) from error
 
+    if challenge.status_code == 404:
+        alone = (
+            "each part as a task of its own"
+            if mode == "split"
+            else "the brief as a single task"
+        )
+        raise SwarmUnavailable(
+            f"The desk at {hire.BRAINCHAIN_URL} does not take swarms, so nothing was "
+            f"signed. Nothing was charged. Post {alone} with hire_on_brainchain instead.",
+            404,
+        )
     if challenge.status_code != 402:
         raise _refusal(challenge)
 

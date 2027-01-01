@@ -55,6 +55,8 @@ PERMIT_WITNESS = {
 }
 # What a proxy in front of the desk sends when it cannot reach it or gives up waiting.
 PROXY_PAGE = "<html><body><h1>503 Service Unavailable</h1></body></html>"
+# The desk's answer for a path it has no route for.
+NO_ROUTE = "Not found."
 BUDGET = re.compile(r"^(\d{1,9})(?:\.(\d{1,6}))?$")
 
 
@@ -72,6 +74,8 @@ def usd(units: int) -> str:
 class Desk:
     def __init__(self) -> None:
         self.price = PRICE
+        # A desk without the swarm route answers its generic 404.
+        self.takes_swarms = True
         self.pool: int | None = 6
         self.pool_at_payment: int | None = None
         self.honour_budget = True
@@ -120,8 +124,8 @@ class Desk:
             def do_POST(self) -> None:
                 length = int(self.headers.get("content-length") or 0)
                 raw = self.rfile.read(length)
-                if self.path != "/x402/swarms":
-                    return self.reply(404, {"error": "Not found"})
+                if self.path != "/x402/swarms" or not desk.takes_swarms:
+                    return self.reply(404, {"error": NO_ROUTE})
                 with desk.lock:
                     status, body, headers = desk.post(
                         raw, self.headers.get("payment-signature")
@@ -143,6 +147,8 @@ class Desk:
                 found = re.fullmatch(r"/x402/swarms/(0x[0-9a-f]{64})", self.path)
                 if not found:
                     return self.reply(404, None)
+                if not desk.takes_swarms:
+                    return self.reply(404, {"error": NO_ROUTE})
                 if desk.throttle:
                     wait = desk.throttle.pop(0)
                     return self.reply(

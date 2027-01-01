@@ -506,6 +506,33 @@ def test_refusals_before_payment_raise_and_charge_nothing(
 
 
 @pytest.mark.parametrize(
+    "mode, alone",
+    [
+        ("best_of", "the brief as a single task"),
+        ("split", "each part as a task of its own"),
+    ],
+)
+def test_a_desk_that_takes_no_swarms_is_refused_before_signing(
+    desk, signings, mode, alone
+):
+    desk.takes_swarms = False
+
+    with pytest.raises(SwarmUnavailable) as refused:
+        best_of() if mode == "best_of" else split()
+
+    assert str(refused.value) == (
+        f"The desk at {desk.url} does not take swarms, so nothing was signed. "
+        f"Nothing was charged. Post {alone} with hire_on_brainchain instead."
+    )
+    assert isinstance(refused.value, SwarmRefused)
+    assert refused.value.status == 404
+    assert refused.value.charged is False
+    assert signings == []
+    assert desk.payments == []
+    assert swarms._swarms == {}
+
+
+@pytest.mark.parametrize(
     "pool, mode, can_take",
     [(3, "best_of", 2), (4, "split", 2), (2, "best_of", 0), (3, "split", 0)],
 )
