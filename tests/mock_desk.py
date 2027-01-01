@@ -1,8 +1,8 @@
 """A stand-in for BrainChain's desk at /x402/swarms, as brainchain-app's desk.ts serves it.
 
-It quotes with a real x402 402, checks each payment's EIP-3009 signature,
-amount and recipient, and answers a swarm's read only when the paying
-wallet signed it.
+It quotes with a real x402 402, listing USDG by Permit2 first as the desk
+does, checks each payment's EIP-3009 or Permit2 signature, amount and
+recipient, and answers a swarm's read only when the paying wallet signed it.
 """
 
 import base64
@@ -21,10 +21,13 @@ CHAIN_ID = 274663
 PRICE = 1_000_000
 PAY_TO = "0x" + "22" * 20
 BOARD = "0x" + "83" * 20
+USDG = "eip155:4663"
 LANES = {
     "eip155:8453": ("0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913", "USD Coin", "2"),
-    "eip155:4663": ("0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168", "Global Dollar", "1"),
+    USDG: ("0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168", "Global Dollar", "1"),
 }
+PERMIT2 = "0x000000000022D473030F116dDEE9F6B43aC78BA3"
+PERMIT2_PROXY = "0x402085c248EeA27D92E8b30b2C58ed07f9E20001"
 TRANSFER = [
     {"name": "from", "type": "address"},
     {"name": "to", "type": "address"},
@@ -33,6 +36,23 @@ TRANSFER = [
     {"name": "validBefore", "type": "uint256"},
     {"name": "nonce", "type": "bytes32"},
 ]
+PERMIT_WITNESS = {
+    "PermitWitnessTransferFrom": [
+        {"name": "permitted", "type": "TokenPermissions"},
+        {"name": "spender", "type": "address"},
+        {"name": "nonce", "type": "uint256"},
+        {"name": "deadline", "type": "uint256"},
+        {"name": "witness", "type": "Witness"},
+    ],
+    "TokenPermissions": [
+        {"name": "token", "type": "address"},
+        {"name": "amount", "type": "uint256"},
+    ],
+    "Witness": [
+        {"name": "to", "type": "address"},
+        {"name": "validAfter", "type": "uint256"},
+    ],
+}
 BUDGET = re.compile(r"^(\d{1,9})(?:\.(\d{1,6}))?$")
 
 
@@ -56,6 +76,8 @@ class Desk:
         self.valid_seconds = 300
         self.extra_offers: list[dict[str, Any]] = []
         self.offer_extra: dict[str, Any] = {}
+        self.usdg_eip3009 = True
+        self.permit2_approved = True
         self.paid_reply = "202"
         self.timeline = ["running"]
         self.swarms: dict[str, dict[str, Any]] = {}
@@ -180,7 +202,7 @@ class Desk:
         if refused:
             return refused[0], {"error": refused[1]}, {}
 
-        accepts = [self.offer(network, cost) for network in LANES] + self.extra_offers
+        accepts = self.accepts(cost)
         if signed is None:
             self.quotes += 1
             required = {
@@ -193,21 +215,14 @@ class Desk:
 
         refusal = self.verify(signed, accepts)
         if refusal:
-            return 402, {"error": refusal}, {}
-        authorization = signed["payload"]["authorization"]
-        self.payments.append(
-            {
-                "to": authorization["to"],
-                "value": authorization["value"],
-                "network": signed["accepted"]["network"],
-                "from": authorization["from"],
-            }
-        )
+            return refusal[0], {"error": refusal[1]}, {}
+        transfer = self.transfer(signed["payload"])
+        self.payments.append({**transfer, "network": signed["accepted"]["network"]})
 
         order = order_id(signed["payload"])
         swarm = {
             "order": order,
-            "payer": authorization["from"],
+            "payer": transfer["from"],
             "request": body,
             "tasks": tasks,
             "cost": cost,
@@ -319,6 +334,24 @@ class Desk:
             f"is a choice. BrainChain can hire {pool} for it now.{room} Nothing was charged.",
         )
 
+    def accepts(self, cost: int) -> list[dict[str, Any]]:
+        # As the desk lists them: USDG by Permit2, then by its own transfer authorization, then USDC on Base.
+        usdg = [self.permit2_offer(cost)]
+        if self.usdg_eip3009:
+            usdg.append(self.offer(USDG, cost))
+        return [*usdg, self.offer("eip155:8453", cost), *self.extra_offers]
+
+    def permit2_offer(self, amount: int) -> dict[str, Any]:
+        return {
+            "scheme": "exact",
+            "network": USDG,
+            "amount": str(amount),
+            "asset": LANES[USDG][0],
+            "payTo": PAY_TO,
+            "maxTimeoutSeconds": self.valid_seconds,
+            "extra": {"assetTransferMethod": "permit2", **self.offer_extra},
+        }
+
     def offer(self, network: str, amount: int) -> dict[str, Any]:
         asset, name, version = LANES[network]
         return {
@@ -331,19 +364,37 @@ class Desk:
             "extra": {"name": name, "version": version, **self.offer_extra},
         }
 
+    @staticmethod
+    def transfer(payload: dict[str, Any]) -> dict[str, str]:
+        if "permit2Authorization" in payload:
+            permit = payload["permit2Authorization"]
+            return {
+                "to": permit["witness"]["to"],
+                "value": permit["permitted"]["amount"],
+                "from": permit["from"],
+            }
+        authorization = payload["authorization"]
+        return {
+            "to": authorization["to"],
+            "value": authorization["value"],
+            "from": authorization["from"],
+        }
+
     def verify(
         self, signed: dict[str, Any], accepts: list[dict[str, Any]]
-    ) -> str | None:
+    ) -> tuple[int, str] | None:
         accepted = signed.get("accepted")
         if accepted not in accepts:
-            return "The payment is not for an offer this desk made."
+            return 402, "The payment is not for an offer this desk made."
+        if "permit2Authorization" in signed["payload"]:
+            return self.verify_permit2(signed["payload"], accepted)
         authorization = signed["payload"]["authorization"]
         if authorization["to"].lower() != accepted["payTo"].lower():
-            return "invalid_recipient"
+            return 402, "invalid_recipient"
         if authorization["value"] != accepted["amount"]:
-            return "invalid_amount"
+            return 402, "invalid_amount"
         if int(authorization["validBefore"]) <= time.time():
-            return "expired"
+            return 402, "expired"
         chain = int(accepted["network"].split(":")[1])
         typed = {
             "types": {
@@ -374,7 +425,62 @@ class Desk:
             signature=signed["payload"]["signature"],
         )
         if signer.lower() != authorization["from"].lower():
-            return "invalid_signature"
+            return 402, "invalid_signature"
+        return None
+
+    def verify_permit2(
+        self, payload: dict[str, Any], accepted: dict[str, Any]
+    ) -> tuple[int, str] | None:
+        permit = payload["permit2Authorization"]
+        if accepted.get("extra", {}).get("assetTransferMethod") != "permit2":
+            return 402, "The payment is not for an offer this desk made."
+        if permit["spender"].lower() != PERMIT2_PROXY.lower():
+            return 402, "invalid_spender"
+        if permit["permitted"]["token"].lower() != accepted["asset"].lower():
+            return 402, "invalid_asset"
+        if permit["witness"]["to"].lower() != accepted["payTo"].lower():
+            return 402, "invalid_recipient"
+        if permit["permitted"]["amount"] != accepted["amount"]:
+            return 402, "invalid_amount"
+        if int(permit["deadline"]) <= time.time():
+            return 402, "permit2_deadline_expired"
+        typed = {
+            "types": {
+                "EIP712Domain": [
+                    {"name": "name", "type": "string"},
+                    {"name": "chainId", "type": "uint256"},
+                    {"name": "verifyingContract", "type": "address"},
+                ],
+                **PERMIT_WITNESS,
+            },
+            "primaryType": "PermitWitnessTransferFrom",
+            "domain": {
+                "name": "Permit2",
+                "chainId": int(accepted["network"].split(":")[1]),
+                "verifyingContract": PERMIT2,
+            },
+            "message": {
+                "permitted": {
+                    "token": permit["permitted"]["token"],
+                    "amount": int(permit["permitted"]["amount"]),
+                },
+                "spender": permit["spender"],
+                "nonce": int(permit["nonce"]),
+                "deadline": int(permit["deadline"]),
+                "witness": {
+                    "to": permit["witness"]["to"],
+                    "validAfter": int(permit["witness"]["validAfter"]),
+                },
+            },
+        }
+        signer = Account.recover_message(
+            encode_typed_data(full_message=typed), signature=payload["signature"]
+        )
+        if signer.lower() != permit["from"].lower():
+            return 402, "invalid_signature"
+        # x402 answers 412 when Permit2 may not move the payer's token yet.
+        if not self.permit2_approved:
+            return 412, "permit2_allowance_required"
         return None
 
     def answered(self, swarm: dict[str, Any]) -> dict[str, Any]:

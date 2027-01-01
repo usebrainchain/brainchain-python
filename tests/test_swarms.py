@@ -246,6 +246,29 @@ def test_robinhood_pays_usdg_on_robinhood_chain(desk, monkeypatch):
     assert desk.payments[0]["value"] == "3000000"
 
 
+def test_robinhood_keeps_usdgs_own_authorization_over_permit2(desk, monkeypatch):
+    monkeypatch.setenv("BRAINCHAIN_PAY_ON", "robinhood")
+
+    best_of()
+
+    assert desk.accepts(3_000_000)[0]["extra"] == {"assetTransferMethod": "permit2"}
+    assert desk.payments[0]["network"] == "eip155:4663"
+
+
+def test_robinhood_pays_by_permit2_when_that_is_all_brainchain_offers(
+    desk, monkeypatch
+):
+    monkeypatch.setenv("BRAINCHAIN_PAY_ON", "robinhood")
+    desk.usdg_eip3009 = False
+
+    swarm = best_of()
+
+    assert swarm.state == "running"
+    assert desk.payments == [
+        {"to": PAY_TO, "value": "3000000", "network": "eip155:4663", "from": PAYER}
+    ]
+
+
 def test_a_502_is_polled_and_never_paid_again(desk):
     desk.paid_reply = "502"
     desk.timeline = ["unconfirmed", "unconfirmed", "running"]
