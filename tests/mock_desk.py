@@ -81,6 +81,8 @@ class Desk:
         self.usdg_eip3009 = True
         self.permit2_approved = True
         self.paid_reply = "202"
+        # One Retry-After (or None, for none) for each read to refuse with a 429.
+        self.throttle: list[str | None] = []
         self.timeline = ["running"]
         self.swarms: dict[str, dict[str, Any]] = {}
         self.records: dict[str, str] = {}
@@ -140,6 +142,13 @@ class Desk:
                 found = re.fullmatch(r"/x402/swarms/(0x[0-9a-f]{64})", self.path)
                 if not found:
                     return self.reply(404, None)
+                if desk.throttle:
+                    wait = desk.throttle.pop(0)
+                    return self.reply(
+                        429,
+                        {"error": "Too many requests. Try again in a minute."},
+                        {"retry-after": wait} if wait else {},
+                    )
                 with desk.lock:
                     status, body = desk.read(
                         found.group(1),

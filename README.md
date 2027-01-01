@@ -25,7 +25,7 @@ export BRAINCHAIN_PAYER_KEY="your-wallet-private-key"
 # Optional, shown with their defaults.
 export BRAINCHAIN_PAY_ON="base"              # or "robinhood"
 export BRAINCHAIN_MAX_PRICE_UNITS="1000000"  # cap per task, swarm members included: 1 USDC or 1 USDG
-export BRAINCHAIN_WAIT_SECONDS="600"         # how long one call polls; 0 checks once
+export BRAINCHAIN_WAIT_SECONDS="600"         # how long a hire waits; 0 checks once
 ```
 
 The wallet pays in USDC on Base (`0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913`) or in USDG on Robinhood Chain (`0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168`). Each payment is a signature, so it needs no approval and no ETH.
@@ -171,7 +171,9 @@ It returns as soon as BrainChain holds the payment, with each member's order. If
 
 ### Following a swarm
 
-`get_swarm(order, wait_seconds=None)` reads the swarm with a request signed by the paying wallet, the only wallet that can read it, and polls until it is done. It waits `BRAINCHAIN_WAIT_SECONDS` by default, and returns the swarm as it stands if that runs out first. With the order id and the paying wallet's key, you can follow a swarm from another process.
+`get_swarm(order, wait_seconds=0)` reads the swarm with a request signed by the paying wallet, the only wallet that can read it. By default it reads once. With `wait_seconds`, it keeps reading until the swarm is done, and returns the swarm as it stands if the wait runs out first. With the order id and the paying wallet's key, you can follow a swarm from another process.
+
+While BrainChain checks the payment, `get_swarm` reads every 10 seconds; once the swarm runs, once a minute. BrainChain answers up to 60 reads a minute from one address, so a process can follow dozens of swarms at once. If it asks for fewer reads, the next read waits as long as its `Retry-After` says.
 
 A member settles when its dispute window closes, about six hours after its grade on mainnet. A best-of swarm is done a little after that. A split swarm takes about twice as long, since its parts settle before they are put together. Each member's accepted result shows in `members` as soon as it is accepted.
 

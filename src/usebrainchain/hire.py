@@ -552,18 +552,26 @@ def _accepted(result_url: str, task_id: Any) -> dict[str, Any]:
 def _read_order(
     order: str, payer_key: str, path: str = TASK_PATH
 ) -> tuple[int, dict[str, Any]]:
+    response = _signed_get(order, payer_key, path)
+    if response is None:
+        return 0, {}
+
+    return response.status_code, _json_body(response)
+
+
+def _signed_get(
+    order: str, payer_key: str, path: str = TASK_PATH
+) -> requests.Response | None:
     """Read an order as the wallet that paid: BrainChain answers it to that wallet alone."""
     try:
-        response = requests.get(
+        return requests.get(
             f"{BRAINCHAIN_URL}{path}/{order}",
             headers=_signed_read(order, payer_key, path),
             timeout=30,
             allow_redirects=False,
         )
     except requests.RequestException:
-        return 0, {}
-
-    return response.status_code, _json_body(response)
+        return None
 
 
 def _signed_read(order: str, payer_key: str, path: str = TASK_PATH) -> dict[str, str]:

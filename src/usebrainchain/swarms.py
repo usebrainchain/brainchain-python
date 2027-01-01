@@ -1,8 +1,11 @@
 import json
+import math
 import re
 import threading
 import time
 from dataclasses import dataclass, replace
+from datetime import timezone
+from email.utils import parsedate_to_datetime
 from decimal import ROUND_DOWN, Decimal, InvalidOperation
 from typing import Any
 
@@ -16,7 +19,11 @@ SWARM_PATH = "/x402/swarms"
 # The Permit2 contract, at one address on every chain.
 PERMIT2 = "0x000000000022D473030F116dDEE9F6B43aC78BA3"
 
+# How often a swarm is read while BrainChain checks its payment, and once it
+# runs. BrainChain takes 60 reads a minute from one address, and a running
+# swarm takes hours.
 POLL_SECONDS = 10
+RUNNING_POLL_SECONDS = 60
 
 # How long after paying for a swarm an identical call returns it instead of hiring another.
 REPEAT_SECONDS = 15 * 60
@@ -293,16 +300,20 @@ def hire_swarm(
     return replace(swarm, duplicate=True) if repeat else swarm
 
 
-def get_swarm(order: str, wait_seconds: float | None = None) -> Swarm:
-    """Read a swarm with the paying wallet's signature, waiting until it is done.
+def get_swarm(order: str, wait_seconds: float = 0) -> Swarm:
+    """Read a swarm with the paying wallet's signature, and wait for it to finish if asked.
 
     Only the wallet that paid can read its swarm, so this uses
     BRAINCHAIN_PAYER_KEY.
 
+    While BrainChain checks the payment, a wait reads the swarm every 10
+    seconds; once the swarm runs, once a minute. When BrainChain asks
+    for fewer reads (429), the next read waits as long as it says.
+
     Args:
         order: The swarm's order id, from hire_swarm.
-        wait_seconds: How long to poll for the swarm to finish. Defaults
-            to BRAINCHAIN_WAIT_SECONDS, or 600. 0 reads it once.
+        wait_seconds: How long to keep reading until the swarm is done.
+            Defaults to 0, a single read.
 
     Returns:
         The swarm as it stands: done, failed, or still running when the
@@ -324,14 +335,13 @@ def get_swarm(order: str, wait_seconds: float | None = None) -> Swarm:
         raise ValueError("order must be a swarm's order id: 0x and 64 hex digits.")
     order = order.strip().lower()
     config = hire._config()
-    wait = config["wait_seconds"] if wait_seconds is None else _seconds(wait_seconds)
-    deadline = time.monotonic() + wait
+    deadline = time.monotonic() + _seconds(wait_seconds)
     # A payment this process sent may reach BrainChain later than this read.
     held = _held(order)
     latest = None if held is None else _unread(held[1])
 
     while True:
-        status, view = hire._read_order(order, config["payer_key"], SWARM_PATH)
+        status, view, retry_after = _read(order, config["payer_key"])
 
         if status == 200 and view:
             latest = _swarm(view, order)
@@ -357,7 +367,7 @@ def get_swarm(order: str, wait_seconds: float | None = None) -> Swarm:
                 )
             return _with_results(latest)
 
-        time.sleep(min(POLL_SECONDS, remaining))
+        time.sleep(min(_pause(status, latest, retry_after), remaining))
 
 
 def _swarm_body(
@@ -452,7 +462,11 @@ def _usd(units: int) -> str:
 
 
 def _seconds(value: Any) -> float:
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or not value >= 0:
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, (int, float))
+        or not (math.isfinite(value) and value >= 0)
+    ):
         raise ValueError("wait_seconds must be a number of seconds, 0 or more.")
 
     return float(value)
@@ -670,7 +684,7 @@ def _confirmed(posted: dict[str, Any], config: dict[str, Any]) -> Swarm:
     latest = _unread(posted)
 
     while True:
-        status, view = hire._read_order(order, config["payer_key"], SWARM_PATH)
+        status, view, retry_after = _read(order, config["payer_key"])
 
         # BrainChain answers 202 only once the payment has settled.
         if posted["settled"]:
@@ -695,7 +709,47 @@ def _confirmed(posted: dict[str, Any], config: dict[str, Any]) -> Swarm:
         if remaining <= 0:
             return latest
 
-        time.sleep(min(POLL_SECONDS, remaining))
+        time.sleep(min(_pause(status, latest, retry_after), remaining))
+
+
+def _read(order: str, payer_key: str) -> tuple[int, dict[str, Any], float | None]:
+    """A signed read of the swarm: its status, its body, and any Retry-After in seconds."""
+    response = hire._signed_get(order, payer_key, SWARM_PATH)
+    if response is None:
+        return 0, {}, None
+
+    return (
+        response.status_code,
+        hire._json_body(response),
+        _retry_after(response.headers.get("retry-after")),
+    )
+
+
+def _retry_after(value: str | None) -> float | None:
+    """Retry-After in seconds, from either form the header takes."""
+    if not value or not value.strip():
+        return None
+    value = value.strip()
+    if value.isdigit():
+        return max(1.0, float(value))
+    try:
+        at = parsedate_to_datetime(value)
+    except (TypeError, ValueError):
+        return None
+    if at.tzinfo is None:
+        at = at.replace(tzinfo=timezone.utc)
+
+    return max(1.0, at.timestamp() - time.time())
+
+
+def _pause(status: int, swarm: Swarm | None, retry_after: float | None) -> float:
+    """How long to wait before the next read of a swarm."""
+    if status == 429:
+        return RUNNING_POLL_SECONDS if retry_after is None else retry_after
+    if swarm is not None and swarm.state in CHECKING:
+        return POLL_SECONDS
+
+    return RUNNING_POLL_SECONDS
 
 
 def _unread(posted: dict[str, Any]) -> Swarm:

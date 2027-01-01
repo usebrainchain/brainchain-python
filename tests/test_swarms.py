@@ -36,6 +36,7 @@ def desk(monkeypatch):
     with Desk() as desk:
         monkeypatch.setattr(tasks, "BRAINCHAIN_URL", desk.url)
         monkeypatch.setattr(swarms, "POLL_SECONDS", 0.01)
+        monkeypatch.setattr(swarms, "RUNNING_POLL_SECONDS", 0.01)
         monkeypatch.setattr(swarms, "CLOCK_SKEW_SECONDS", 0)
         monkeypatch.setattr(swarms, "_swarms", {})
         monkeypatch.setattr(swarms, "_swarm_locks", {})
@@ -95,7 +96,7 @@ def test_a_best_of_swarm_is_paid_once_and_read_until_done(desk):
         {"to": PAY_TO, "value": "3000000", "network": "eip155:8453", "from": PAYER}
     ]
 
-    swarm = get_swarm(hired.order)
+    swarm = get_swarm(hired.order, wait_seconds=5)
 
     assert swarm.done
     assert swarm.order == hired.order
@@ -625,6 +626,79 @@ def test_get_swarm_returns_a_running_swarm_when_the_wait_runs_out(desk):
     assert swarm.result is None
 
 
+def test_get_swarm_reads_once_unless_told_to_wait(desk):
+    desk.timeline = ["running", "running", "done"]
+    order = best_of().order
+    reads = len(desk.reads)
+
+    assert get_swarm(order).state == "running"
+    assert len(desk.reads) == reads + 1
+
+
+@pytest.fixture
+def pauses(monkeypatch):
+    """The pauses between reads, asked for at full length and slept for a moment."""
+    asked = []
+    sleep = time.sleep
+
+    def pause(seconds):
+        asked.append(seconds)
+        sleep(0.001)
+
+    monkeypatch.setattr(swarms, "POLL_SECONDS", 10)
+    monkeypatch.setattr(swarms, "RUNNING_POLL_SECONDS", 60)
+    monkeypatch.setattr(swarms.time, "sleep", pause)
+    return asked
+
+
+def test_a_running_swarm_is_read_once_a_minute(desk, monkeypatch, pauses):
+    monkeypatch.setenv("BRAINCHAIN_WAIT_SECONDS", "3600")
+    desk.paid_reply = "502"
+    desk.timeline = ["unconfirmed", "unconfirmed", "running", "running", "done"]
+
+    hired = best_of()
+    swarm = get_swarm(hired.order, wait_seconds=24 * 60 * 60)
+
+    assert swarm.done
+    assert pauses == [10, 10, 60]
+
+
+def test_a_read_refused_for_too_many_waits_as_brainchain_asks(desk, pauses):
+    desk.timeline = ["running", "done"]
+    order = best_of().order
+    desk.throttle = ["7", None]
+
+    swarm = get_swarm(order, wait_seconds=3600)
+
+    assert swarm.done
+    assert pauses == [7, 60]
+
+
+def test_reads_refused_for_too_many_until_the_wait_ends_raise(desk):
+    order = best_of().order
+    desk.throttle = ["1"]
+
+    with pytest.raises(SwarmReadError, match="last answer 429") as refused:
+        get_swarm(order)
+
+    assert refused.value.status == 429
+
+
+@pytest.mark.parametrize(
+    "header, seconds",
+    [("7", 7), ("0", 1), (None, None), ("", None), ("soon", None)],
+)
+def test_retry_after_is_read_in_seconds(header, seconds):
+    assert swarms._retry_after(header) == seconds
+
+
+def test_retry_after_is_read_as_a_date():
+    at = time.time() + 30
+    header = time.strftime("%a, %d %b %Y %H:%M:%S GMT", time.gmtime(at))
+
+    assert 28 <= swarms._retry_after(header) <= 30
+
+
 def test_get_swarm_reads_once_when_told_not_to_wait(desk):
     order = best_of().order
     reads = len(desk.reads)
@@ -759,7 +833,7 @@ def test_get_swarm_refuses_an_id_that_is_not_an_order(desk, order):
         get_swarm(order)
 
 
-@pytest.mark.parametrize("wait", [-1, True, "5", float("nan")])
+@pytest.mark.parametrize("wait", [-1, True, "5", float("nan"), float("inf")])
 def test_get_swarm_refuses_a_wait_that_is_not_seconds(desk, wait):
     with pytest.raises(ValueError, match="wait_seconds"):
         get_swarm("0x" + "ab" * 32, wait_seconds=wait)

@@ -18,6 +18,7 @@ swarm = hire_swarm(
 print(f"Paid for {swarm.tasks} tasks. Order {swarm.order} is {swarm.state}.")
 
 # Parts settle when their dispute windows close, then the combine runs: allow a day.
+# A running swarm is read once a minute.
 swarm = get_swarm(swarm.order, wait_seconds=24 * 60 * 60)
 
 for member in swarm.members:
