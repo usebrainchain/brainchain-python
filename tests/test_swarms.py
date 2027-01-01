@@ -1,6 +1,8 @@
+import json
 import pickle
 import threading
 import time
+from decimal import Decimal
 
 import pytest
 import requests
@@ -28,6 +30,11 @@ USDC = "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"
 USDG = "0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168"
 BRIEF = (
     "Suggest one name for a note-taking app for researchers, with a sentence on why."
+)
+LIMIT = 160 * 1024 - 64
+DECIMALS = (
+    'budget_usd must be the most you will pay in US dollars, such as 4 or "4.00", '
+    "with at most 6 decimals."
 )
 
 
@@ -493,10 +500,11 @@ def test_refusals_before_payment_raise_and_charge_nothing(
     desk, signings, setup, refusal, status
 ):
     setup(desk)
-    size = 9 if refusal is InvalidSwarm else 3
+    # BrainChain, not the package, refuses a title over 120 characters.
+    arguments = {"title": "t" * 121} if refusal is InvalidSwarm else {}
 
     with pytest.raises(refusal) as refused:
-        best_of(size=size)
+        best_of(**arguments)
 
     assert refused.value.status == status
     assert refused.value.charged is False
@@ -884,12 +892,17 @@ def test_a_result_that_cannot_be_fetched_says_why(desk, monkeypatch):
         {"mode": "best_of", "parts": ["a", "b"]},
         {"size": True},
         {"size": "3"},
+        {"size": 1},
+        {"size": 6},
+        {"mode": "split", "brief": None, "size": None, "parts": ["a"], "combine": "c"},
         {"budget_usd": 0},
         {"budget_usd": -1},
         {"budget_usd": "three"},
         {"budget_usd": True},
         {"budget_usd": float("nan")},
         {"budget_usd": 10**9},
+        {"budget_usd": 0.1 + 0.2},
+        {"budget_usd": "1.2345678"},
         {"brief": "x\udcffy"},
         {"levels": [object()]},
     ],
@@ -910,11 +923,12 @@ def test_invalid_arguments_are_refused_before_any_request(desk, arguments):
         (3, "3"),
         (2.5, "2.5"),
         ("3.50", "3.5"),
-        (0.1 + 0.2, "0.3"),
-        ("1.2345678", "1.234567"),
+        (" 1.234567 ", "1.234567"),
+        (Decimal("0.30"), "0.3"),
+        ("1E+1", "10"),
     ],
 )
-def test_the_budget_is_sent_as_dollars_rounded_down(desk, budget, sent):
+def test_the_budget_is_sent_in_dollars(desk, budget, sent):
     desk.honour_budget = False
     desk.pool = None
 
@@ -922,6 +936,117 @@ def test_the_budget_is_sent_as_dollars_rounded_down(desk, budget, sent):
         best_of(budget_usd=budget)
 
     assert desk.bodies[0]["budget_usd"] == sent
+
+
+@pytest.mark.parametrize("count", [1, 6])
+def test_a_split_takes_two_to_five_parts(desk, count):
+    with pytest.raises(InvalidSwarm) as refused:
+        split(parts=["Prove a lemma."] * count)
+
+    assert str(refused.value) == f"parts must list 2 to 5 parts; this lists {count}."
+    assert desk.quotes == 0
+
+
+@pytest.mark.parametrize("size", [0, 1, 6])
+def test_a_best_of_takes_two_to_five_answers(desk, size):
+    with pytest.raises(InvalidSwarm) as refused:
+        best_of(size=size)
+
+    assert str(refused.value) == "size must be a whole number of answers from 2 to 5."
+    assert desk.quotes == 0
+
+
+@pytest.mark.parametrize(
+    "budget, message",
+    [
+        (
+            0.1 + 0.2,
+            f"{DECIMALS} The float 0.30000000000000004 has 17; "
+            "pass the amount as a str or Decimal.",
+        ),
+        ("1.2345678", DECIMALS),
+        (Decimal("4.0000001"), DECIMALS),
+        ("1e-7", DECIMALS),
+        ("three", DECIMALS),
+        (0, "budget_usd must be above zero."),
+        ("0.000000", "budget_usd must be above zero."),
+        (-3, "budget_usd must be above zero."),
+        (10**9, "budget_usd must be less than 1,000,000,000 US dollars."),
+    ],
+)
+def test_a_budget_is_refused_rather_than_rounded(desk, budget, message):
+    with pytest.raises(InvalidSwarm) as refused:
+        best_of(budget_usd=budget)
+
+    assert str(refused.value) == message
+    assert desk.quotes == 0
+
+
+def padded_split(fill, each):
+    """split() arguments whose five parts are each `each` copies of fill, and their request as sent."""
+    arguments = {
+        "title": "Five long parts",
+        "mode": "split",
+        "parts": [fill * each] * 5,
+        "combine": "Join the parts.",
+    }
+    request = {
+        "mode": "split",
+        "title": arguments["title"],
+        "levels": tasks.DEFAULT_LEVELS,
+        "parts": [{"brief": part} for part in arguments["parts"]],
+        "combine": arguments["combine"],
+    }
+    return arguments, json.dumps(request, ensure_ascii=False, separators=(",", ":"))
+
+
+def too_big(size, mode="split"):
+    shorten = "the parts or the combine" if mode == "split" else "the brief"
+    return (
+        f"The swarm is {size:,} bytes as JSON; the limit is 163,776, so that it fits "
+        f"in the 160 KiB BrainChain reads in one request. Shorten {shorten}."
+    )
+
+
+@pytest.mark.parametrize("over", [0, 1])
+def test_a_swarm_is_held_to_163776_bytes_as_json(desk, over):
+    desk.pool = None
+    _, empty = padded_split("a", 0)
+    arguments, text = padded_split("a", (LIMIT - len(empty)) // 5)
+    arguments["combine"] += "a" * (LIMIT - len(text) + over)
+
+    if over:
+        with pytest.raises(InvalidSwarm) as refused:
+            hire_swarm(**arguments)
+        assert str(refused.value) == too_big(LIMIT + 1)
+        assert desk.bodies == []
+    else:
+        with pytest.raises(SwarmUnavailable):
+            hire_swarm(**arguments)
+        assert len(desk.bodies) == 1
+
+
+@pytest.mark.parametrize("fill", ["\u00e9", "\u65e5"])
+def test_a_swarm_is_measured_in_utf8_bytes(desk, fill):
+    _, empty = padded_split(fill, 0)
+    arguments, text = padded_split(
+        fill, (LIMIT - len(empty)) // (5 * len(fill.encode())) + 1
+    )
+    assert len(text) < LIMIT < len(text.encode())
+
+    with pytest.raises(InvalidSwarm) as refused:
+        hire_swarm(**arguments)
+
+    assert str(refused.value) == too_big(len(text.encode()))
+    assert desk.quotes == 0
+
+
+def test_a_best_of_over_163776_bytes_as_json_says_to_shorten_the_brief(desk):
+    with pytest.raises(InvalidSwarm) as refused:
+        best_of(brief="a" * LIMIT)
+
+    assert str(refused.value).endswith("Shorten the brief.")
+    assert desk.quotes == 0
 
 
 @pytest.mark.parametrize(

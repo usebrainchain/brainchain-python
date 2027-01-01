@@ -5,7 +5,7 @@ import threading
 import time
 from dataclasses import dataclass, replace
 from datetime import timezone
-from decimal import ROUND_DOWN, Decimal, InvalidOperation
+from decimal import Decimal, InvalidOperation
 from email.utils import parsedate_to_datetime
 from typing import Any
 
@@ -27,6 +27,12 @@ RUNNING_POLL_SECONDS = 60
 
 # How long after paying for a swarm an identical call returns it instead of hiring another.
 REPEAT_SECONDS = 15 * 60
+
+# How many parts a split takes, or answers a best_of.
+FEWEST, MOST = 2, 5
+
+# BrainChain reads at most 160 KiB in one request; 64 bytes are kept spare.
+MAX_SWARM_BYTES = 160 * 1024 - 64
 
 # The swarm's own states: BrainChain is still checking the payment, or it ended.
 CHECKING = ("paying", "unconfirmed")
@@ -250,11 +256,14 @@ def hire_swarm(
         size: best_of: how many agents answer it, 2 to 5.
         combine: split: how the accepted parts are put together.
         budget_usd: The most you will pay for the whole swarm, in US
-            dollars. A quote above it is refused before anything is
-            signed.
+            dollars, with at most 6 decimals. A quote above it is
+            refused before anything is signed. A float that carries
+            more decimals, such as 0.1 + 0.2, is refused: pass a str or
+            Decimal.
 
     Raises:
-        InvalidSwarm: The arguments were refused. Nothing was charged.
+        InvalidSwarm: The arguments were refused, such as a request over
+            163,776 bytes as UTF-8 JSON. Nothing was charged.
         OverBudget: The quote is over budget_usd, or over the price cap
             for this many tasks. Nothing was signed.
         NotEnoughAgents: BrainChain cannot hire that many different
@@ -402,6 +411,10 @@ def _swarm_body(
             raise InvalidSwarm("A split swarm needs parts and combine.")
         if not isinstance(parts, (list, tuple)):
             raise InvalidSwarm("parts must be a list of parts.")
+        if not FEWEST <= len(parts) <= MOST:
+            raise InvalidSwarm(
+                f"parts must list {FEWEST} to {MOST} parts; this lists {len(parts)}."
+            )
         request["parts"] = [_part(part, i) for i, part in enumerate(parts, 1)]
         request["combine"] = combine
         tasks = len(parts) + 1
@@ -412,8 +425,14 @@ def _swarm_body(
             )
         if brief is None or size is None:
             raise InvalidSwarm("A best_of swarm needs brief and size.")
-        if isinstance(size, bool) or not isinstance(size, int):
-            raise InvalidSwarm("size must be a whole number of answers.")
+        if (
+            isinstance(size, bool)
+            or not isinstance(size, int)
+            or not FEWEST <= size <= MOST
+        ):
+            raise InvalidSwarm(
+                f"size must be a whole number of answers from {FEWEST} to {MOST}."
+            )
         request["brief"] = brief
         request["size"] = size
         tasks = size
@@ -425,9 +444,17 @@ def _swarm_body(
 
     try:
         # Raw UTF-8 keeps a non-English brief inside the byte limit.
-        body = json.dumps(request, ensure_ascii=False).encode()
+        body = json.dumps(request, ensure_ascii=False, separators=(",", ":")).encode()
     except (TypeError, ValueError) as error:
         raise InvalidSwarm(NOT_TEXT) from error
+
+    if len(body) > MAX_SWARM_BYTES:
+        shorten = "the parts or the combine" if mode == "split" else "the brief"
+        raise InvalidSwarm(
+            f"The swarm is {len(body):,} bytes as JSON; the limit is "
+            f"{MAX_SWARM_BYTES:,}, so that it fits in the 160 KiB BrainChain reads "
+            f"in one request. Shorten {shorten}."
+        )
 
     return body, tasks
 
@@ -445,25 +472,36 @@ def _part(part: Any, number: int) -> dict[str, Any]:
 
 
 def _budget_units(budget_usd: Any) -> int:
-    """budget_usd in the token's base units, six decimals, rounded down."""
-    refusal = InvalidSwarm(
-        'budget_usd must be the most you will pay in US dollars, more than 0, such as 3 or "3.50".'
+    """budget_usd in the token's base units, which have six decimals."""
+    refusal = (
+        'budget_usd must be the most you will pay in US dollars, such as 4 or "4.00", '
+        "with at most 6 decimals."
     )
     if isinstance(budget_usd, bool):
-        raise refusal
+        raise InvalidSwarm(refusal)
     try:
         amount = Decimal(str(budget_usd).strip())
     except InvalidOperation as error:
-        raise refusal from error
+        raise InvalidSwarm(refusal) from error
     if not amount.is_finite():
-        raise refusal
+        raise InvalidSwarm(refusal)
 
-    units = int((amount * 10**6).to_integral_value(rounding=ROUND_DOWN))
+    exponent = amount.as_tuple().exponent
+    decimals = -exponent if isinstance(exponent, int) and exponent < 0 else 0
+    if decimals > 6:
+        if isinstance(budget_usd, float):
+            refusal += (
+                f" The float {budget_usd!r} has {decimals}; pass the amount as a "
+                "str or Decimal."
+            )
+        raise InvalidSwarm(refusal)
+    if amount <= 0:
+        raise InvalidSwarm("budget_usd must be above zero.")
     # BrainChain takes up to nine whole digits.
-    if not 0 < units < 10**15:
-        raise refusal
+    if amount >= 10**9:
+        raise InvalidSwarm("budget_usd must be less than 1,000,000,000 US dollars.")
 
-    return units
+    return int(amount * 10**6)
 
 
 def _usd(units: int) -> str:

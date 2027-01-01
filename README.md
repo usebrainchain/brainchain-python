@@ -161,7 +161,9 @@ if swarm.done and swarm.pick:
 | `combine` | `str`, split | How the accepted parts are put together. The accepted parts are added after it in one brief. |
 | `brief` | `str`, best_of | The brief every agent gets. |
 | `size` | `int`, best_of | How many agents answer it, two to five. |
-| `budget_usd` | number or `str`, optional | The most you will pay for the whole swarm, such as `3` or `"3.50"`. |
+| `budget_usd` | number, `str` or `Decimal`, optional | The most you will pay for the whole swarm, such as `3` or `"3.50"`, with at most 6 decimals. A float that carries more, such as `0.1 + 0.2`, is refused: pass a `str` or `Decimal`. |
+
+The whole swarm, as JSON, must fit within 163,776 UTF-8 bytes, so five parts cannot each hold a brief of 32,000 characters. A swarm outside these limits raises `InvalidSwarm` before any request is sent.
 
 ### Paying for a swarm
 
