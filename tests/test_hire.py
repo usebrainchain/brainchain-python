@@ -562,6 +562,49 @@ def test_robinhood_payments_sign_without_an_approval(api, monkeypatch):
     assert order == brainchain._order_id(signed["payload"])
 
 
+def quoted_permit2(**changes):
+    quote = offer(ROBINHOOD, assetTransferMethod="permit2")
+    permit = {
+        "from": "0x" + "33" * 20,
+        "permitted": {"token": ROBINHOOD[1], "amount": "1000000"},
+        "spender": "0x402085c248EeA27D92E8b30b2C58ed07f9E20001",
+        "nonce": "7",
+        "deadline": "1795500000",
+        "witness": {"to": "0x" + "22" * 20, "validAfter": "0"},
+    }
+    for path, value in changes.items():
+        *parents, field = path.split(".")
+        target = permit
+        for parent in parents:
+            target = target[parent]
+        target[field] = value
+    signed = {"accepted": quote, "payload": {"permit2Authorization": permit}}
+    return signed, quote
+
+
+def test_a_permit2_payment_that_pays_the_quote_passes():
+    assert brainchain._pays_quote(*quoted_permit2())
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"permitted.amount": "2000000"},
+        {"permitted.token": BASE[1]},
+        {"witness.to": "0x" + "99" * 20},
+    ],
+)
+def test_a_permit2_payment_off_the_quote_is_caught_after_signing(changes):
+    assert not brainchain._pays_quote(*quoted_permit2(**changes))
+
+
+def test_a_payment_without_a_transfer_is_caught_after_signing():
+    signed, quote = quoted_permit2()
+    signed["payload"] = {"signature": "0x"}
+
+    assert not brainchain._pays_quote(signed, quote)
+
+
 @pytest.mark.parametrize("payer_key", ["0" * 64, "f" * 64])
 def test_invalid_wallet_keys_are_refused(api, monkeypatch, payer_key):
     monkeypatch.setenv("BRAINCHAIN_PAYER_KEY", payer_key)

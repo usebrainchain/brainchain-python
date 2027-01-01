@@ -339,18 +339,39 @@ def _is_quote(offer: Any, quote: dict[str, Any]) -> bool:
 
 
 def _pays_quote(signed: dict[str, Any], quote: dict[str, Any]) -> bool:
+    """Whether the signed transfer itself, not only the offer it names, pays the quote."""
     accepted = signed.get("accepted") or {}
-    authorization = signed.get("payload", {}).get("authorization") or {}
+    payload = signed.get("payload") or {}
+    asset = quote["asset"].lower()
     pay_to = quote["payTo"].lower()
+    amount = quote["amount"]
 
-    return bool(
+    if not (
         accepted.get("network") == quote["network"]
-        and str(accepted.get("asset", "")).lower() == quote["asset"].lower()
+        and str(accepted.get("asset", "")).lower() == asset
         and str(accepted.get("payTo", "")).lower() == pay_to
-        and accepted.get("amount") == quote["amount"]
-        and str(authorization.get("to", pay_to)).lower() == pay_to
-        and str(authorization.get("value", quote["amount"])) == quote["amount"]
-    )
+        and accepted.get("amount") == amount
+    ):
+        return False
+
+    # BrainChain settles a payload by Permit2 whenever it carries a Permit2 authorization.
+    if "authorization" in payload and "permit2Authorization" not in payload:
+        authorization = payload["authorization"] or {}
+        return bool(
+            str(authorization.get("to", "")).lower() == pay_to
+            and str(authorization.get("value", "")) == amount
+        )
+    if "permit2Authorization" in payload and "authorization" not in payload:
+        permit = payload["permit2Authorization"] or {}
+        permitted = permit.get("permitted") or {}
+        witness = permit.get("witness") or {}
+        return bool(
+            str(permitted.get("token", "")).lower() == asset
+            and str(permitted.get("amount", "")) == amount
+            and str(witness.get("to", "")).lower() == pay_to
+        )
+
+    return False
 
 
 def _order_id(payload: dict[str, Any]) -> str:
