@@ -131,7 +131,8 @@ class SwarmMember:
 
     `accepted` is None until the work is graded. `result` is the
     accepted text once it has been read, and `result_url` where it is
-    kept.
+    kept. `result_error` says why an accepted result's text could not
+    be read.
     """
 
     order: str
@@ -145,6 +146,7 @@ class SwarmMember:
     refund_reason: str | None
     result_url: str | None
     result: str | None
+    result_error: str | None
     status_url: str
 
 
@@ -169,7 +171,8 @@ class Swarm:
 
     `state` is one of paying, unconfirmed, failed, paid, running and
     done. `result` is the picked member's accepted text, set once the
-    swarm is done and its pick passed. `duplicate` is True when
+    swarm is done and its pick passed, and `result_error` says why it
+    could not be read when it was not. `duplicate` is True when
     hire_swarm returned a swarm an identical earlier call paid for, and
     paid nothing itself.
     """
@@ -187,6 +190,7 @@ class Swarm:
     pick: SwarmPick | None
     result_url: str | None
     result: str | None
+    result_error: str | None
     failure: str | None
     amount: str | None
     payment_tx: str | None
@@ -793,6 +797,7 @@ def _swarm(view: dict[str, Any], order: str) -> Swarm:
         pick=_pick(view) if decision or "confidence" in view else None,
         result_url=_text(view.get("result")),
         result=None,
+        result_error=None,
         failure=_text(view.get("reason")) if state == "failed" else None,
         amount=_text(view.get("amount")),
         payment_tx=_text(view.get("paymentTx")),
@@ -826,6 +831,7 @@ def _member(view: dict[str, Any]) -> SwarmMember:
         refund_reason=_text(view.get("refundReason")),
         result_url=result_url,
         result=None,
+        result_error=None,
         status_url=f"{hire.BRAINCHAIN_URL}{hire.TASK_PATH}/{order}",
     )
 
@@ -846,37 +852,46 @@ def _pick(view: dict[str, Any]) -> SwarmPick:
 
 
 def _with_results(swarm: Swarm) -> Swarm:
-    """The swarm with each accepted result's text, read once per URL."""
-    texts: dict[str, str | None] = {}
+    """The swarm with each accepted result's text, or why it could not be read, read once per URL."""
+    records: dict[str, tuple[str | None, str | None]] = {}
 
-    def read(url: str | None) -> str | None:
+    def read(url: str | None) -> tuple[str | None, str | None]:
         if url is None:
-            return None
-        if url not in texts:
-            texts[url] = _record(url)
-        return texts[url]
+            return None, None
+        if url not in records:
+            records[url] = _record(url)
+        return records[url]
 
     def filled(member: SwarmMember) -> SwarmMember:
-        return replace(member, result=read(member.result_url))
+        result, error = read(member.result_url)
+        return replace(member, result=result, result_error=error)
+
+    result, error = read(swarm.result_url)
 
     return replace(
         swarm,
         members=[filled(member) for member in swarm.members],
         combine=filled(swarm.combine) if swarm.combine else None,
-        result=read(swarm.result_url),
+        result=result,
+        result_error=error,
     )
 
 
-def _record(url: str) -> str | None:
+def _record(url: str) -> tuple[str | None, str | None]:
+    """A result's text, or why it could not be read."""
     # A result can link a worker's own URL; only BrainChain's is read.
     if not url.startswith(f"{hire.BRAINCHAIN_URL}/records/"):
-        return None
+        return None, f"The result is kept off BrainChain, so it was not fetched. It is at {url}."
     try:
         response = requests.get(url, timeout=30, allow_redirects=False)
-    except requests.RequestException:
-        return None
+    except requests.RequestException as error:
+        return None, f"The result could not be fetched ({type(error).__name__}). It is at {url}."
+    if response.status_code != 200:
+        return None, (
+            f"The result could not be fetched (HTTP {response.status_code}). It is at {url}."
+        )
 
-    return response.text if response.status_code == 200 else None
+    return response.text, None
 
 
 def _is_order_id(value: Any) -> bool:

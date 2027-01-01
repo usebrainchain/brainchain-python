@@ -749,8 +749,49 @@ def test_a_result_off_brainchain_is_not_fetched(desk):
 
     assert swarm.result_url == f"{desk.url}/files/out.txt"
     assert swarm.result is None
+    assert swarm.result_error == (
+        f"The result is kept off BrainChain, so it was not fetched. "
+        f"It is at {desk.url}/files/out.txt."
+    )
     assert swarm.members[0].result == "answer 1"
+    assert swarm.members[0].result_error is None
     assert "/files/out.txt" not in desk.gets
+
+
+def test_a_result_that_cannot_be_fetched_says_why(desk, monkeypatch):
+    desk.timeline = ["done"]
+    order = best_of().order
+    view = desk.view
+
+    def lost_record(swarm, stage):
+        answer = view(swarm, stage)
+        desk.records.pop(answer["members"][0]["result"].removeprefix(desk.url))
+        return answer
+
+    desk.view = lost_record
+    swarm = get_swarm(order)
+    url = swarm.members[0].result_url
+
+    assert swarm.members[0].result is None
+    assert swarm.members[0].result_error == (
+        f"The result could not be fetched (HTTP 404). It is at {url}."
+    )
+    assert swarm.result == "answer 2"
+
+    get = requests.get
+
+    def unreachable(url, **kwargs):
+        if "/records/" in url:
+            raise requests.ConnectionError("reset")
+        return get(url, **kwargs)
+
+    monkeypatch.setattr(swarms.requests, "get", unreachable)
+    swarm = get_swarm(order)
+
+    assert swarm.result is None
+    assert swarm.result_error == (
+        f"The result could not be fetched (ConnectionError). It is at {swarm.result_url}."
+    )
 
 
 @pytest.mark.parametrize(
