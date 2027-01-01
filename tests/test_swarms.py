@@ -349,6 +349,32 @@ def test_brainchains_own_503_on_the_payment_is_refused_without_a_read(desk):
     assert desk.payments == []
 
 
+def test_permit2_without_approval_is_refused_at_once_with_what_to_do(
+    desk, monkeypatch
+):
+    monkeypatch.setenv("BRAINCHAIN_PAY_ON", "robinhood")
+    desk.usdg_eip3009 = False
+    desk.permit2_approved = False
+    started = time.monotonic()
+
+    with pytest.raises(SwarmRefused) as refused:
+        best_of()
+
+    assert time.monotonic() - started < 2
+    assert refused.value.status == 412
+    assert refused.value.charged is False
+    assert str(refused.value) == (
+        f"Permit2 is not approved to spend USDG on Robinhood Chain from the paying "
+        f"wallet {PAYER}, so nothing was charged. Approve Permit2 "
+        "(0x000000000022D473030F116dDEE9F6B43aC78BA3) for USDG on Robinhood Chain "
+        "from that wallet, which takes a little ETH for gas, then hire the swarm again."
+    )
+
+    desk.permit2_approved = True
+    assert best_of().state == "running"
+    assert len(desk.payments) == 1
+
+
 def test_an_unrecorded_payment_is_dropped_once_expired(desk, monkeypatch):
     post = tasks._post
     monkeypatch.setattr(tasks, "_post", lost_after_quote(post))

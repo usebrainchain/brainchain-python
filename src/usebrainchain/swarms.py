@@ -13,6 +13,9 @@ from usebrainchain import hire
 
 SWARM_PATH = "/x402/swarms"
 
+# The Permit2 contract, at one address on every chain.
+PERMIT2 = "0x000000000022D473030F116dDEE9F6B43aC78BA3"
+
 POLL_SECONDS = 10
 
 # The swarm's own states: BrainChain is still checking the payment, or it ended.
@@ -501,7 +504,7 @@ def _pay(
         status in (400, 409)
         or (status >= 500 and isinstance(error, str) and "Nothing was charged" in error)
         or (
-            (status == 402 or status >= 500)
+            (status in (402, 412) or status >= 500)
             and hire._never_charged(order, config["payer_key"], SWARM_PATH)
         )
     )
@@ -565,6 +568,13 @@ def _refusal(
             return NotEnoughAgents(message, status, int(can_take.group(1)))
         return NotEnoughAgents(
             message, status, 0 if "cannot take a swarm" in message else None
+        )
+    if status == 412 and payer:
+        return SwarmRefused(
+            f"Permit2 is not approved to spend {token} from the paying wallet {payer}, "
+            f"so nothing was charged. Approve Permit2 ({PERMIT2}) for {token} from that "
+            "wallet, which takes a little ETH for gas, then hire the swarm again.",
+            status,
         )
     if status >= 500:
         if not hire._json_body(response).get("error"):
