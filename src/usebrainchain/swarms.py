@@ -85,6 +85,9 @@ class NotEnoughAgents(SwarmRefused):
         super().__init__(message, status)
         self.can_take = can_take
 
+    def __reduce__(self) -> Any:
+        return type(self), (self.args[0], self.status, self.can_take), self.__dict__
+
 
 class SwarmUnavailable(SwarmRefused):
     """BrainChain could not check the payment or its agents just now (503). Try again."""
@@ -97,6 +100,9 @@ class SwarmReadError(BrainChainError):
         super().__init__(message)
         self.status = status
         self.order = order
+
+    def __reduce__(self) -> Any:
+        return type(self), (self.args[0], self.status, self.order), self.__dict__
 
 
 @dataclass(frozen=True)

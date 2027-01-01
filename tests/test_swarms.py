@@ -1,3 +1,4 @@
+import pickle
 import threading
 import time
 
@@ -630,3 +631,22 @@ def test_an_unreachable_desk_charges_nothing(desk, monkeypatch):
 
     with pytest.raises(SwarmRefused, match="Could not reach BrainChain"):
         best_of()
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        SwarmRefused("The payment did not settle.", 402),
+        InvalidSwarm("size must be 2 to 5.", 400),
+        OverBudget("Over budget_usd.", quote=3_000_000, limit=2_500_000),
+        NotEnoughAgents("BrainChain can hire 3 for it now.", 409, 2),
+        SwarmUnavailable("Try again.", 503),
+        SwarmReadError("BrainChain answered 404.", 404, "0x" + "ab" * 32),
+    ],
+)
+def test_refusals_survive_pickling(error):
+    copy = pickle.loads(pickle.dumps(error))
+
+    assert type(copy) is type(error)
+    assert str(copy) == str(error)
+    assert copy.__dict__ == error.__dict__
