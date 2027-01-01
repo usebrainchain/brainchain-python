@@ -36,6 +36,7 @@ def desk(monkeypatch):
     with Desk() as desk:
         monkeypatch.setattr(tasks, "BRAINCHAIN_URL", desk.url)
         monkeypatch.setattr(swarms, "POLL_SECONDS", 0.01)
+        monkeypatch.setattr(swarms, "CLOCK_SKEW_SECONDS", 0)
         monkeypatch.setattr(swarms, "_swarms", {})
         monkeypatch.setattr(swarms, "_swarm_locks", {})
         monkeypatch.setenv("BRAINCHAIN_PAYER_KEY", KEY)
@@ -378,7 +379,7 @@ def test_permit2_without_approval_is_refused_at_once_with_what_to_do(
 def test_an_unrecorded_payment_is_dropped_once_expired(desk, monkeypatch):
     post = tasks._post
     monkeypatch.setattr(tasks, "_post", lost_after_quote(post))
-    desk.valid_seconds = 0
+    desk.valid_seconds = 1
 
     with pytest.raises(SwarmRefused, match="never recorded the payment") as refused:
         best_of()
@@ -386,6 +387,38 @@ def test_an_unrecorded_payment_is_dropped_once_expired(desk, monkeypatch):
     assert refused.value.charged is False
     monkeypatch.setattr(tasks, "_post", post)
     assert best_of().state == "running"
+    assert len(desk.payments) == 1
+
+
+def test_an_unrecorded_payment_is_held_until_the_signed_expiry(desk, monkeypatch):
+    # An offer without a time limit is signed for an hour, whatever the offer says.
+    monkeypatch.setattr(tasks, "_post", lost_after_quote(tasks._post))
+    monkeypatch.setenv("BRAINCHAIN_WAIT_SECONDS", "0")
+    desk.valid_seconds = 0
+
+    swarm = best_of()
+
+    assert swarm.state == "unconfirmed"
+    assert best_of().order == swarm.order
+    assert desk.quotes == 1
+
+
+def test_get_swarm_follows_an_unrecorded_payment_until_it_expires(desk, monkeypatch):
+    post = tasks._post
+    monkeypatch.setattr(tasks, "_post", lost_after_quote(post))
+    monkeypatch.setenv("BRAINCHAIN_WAIT_SECONDS", "0")
+    desk.valid_seconds = 1
+    hired = best_of()
+
+    assert hired.state == "unconfirmed"
+    assert get_swarm(hired.order, wait_seconds=0).state == "unconfirmed"
+
+    with pytest.raises(SwarmRefused, match="never recorded the payment") as refused:
+        get_swarm(hired.order, wait_seconds=5)
+
+    assert refused.value.charged is False
+    monkeypatch.setattr(tasks, "_post", post)
+    assert best_of().order != hired.order
     assert len(desk.payments) == 1
 
 

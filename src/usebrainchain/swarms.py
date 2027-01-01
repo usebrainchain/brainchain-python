@@ -18,11 +18,18 @@ PERMIT2 = "0x000000000022D473030F116dDEE9F6B43aC78BA3"
 
 POLL_SECONDS = 10
 
+# Room for this machine's clock to run ahead of the chain's when a signed payment expires.
+CLOCK_SKEW_SECONDS = 60
+
 # The swarm's own states: BrainChain is still checking the payment, or it ended.
 CHECKING = ("paying", "unconfirmed")
 FINAL = ("done", "failed")
 
 REFUNDED = ("refunding", "refunded", "refund-failed", "failed")
+
+NEVER_RECORDED = (
+    "BrainChain never recorded the payment and it has expired, so nothing was charged."
+)
 
 NOT_TEXT = (
     "title, brief, combine and every part must be text, and levels a list "
@@ -251,22 +258,23 @@ def hire_swarm(
         posted = _swarms.get(key)
         if posted is None:
             posted = _pay(config, body, tasks, budget)
-            _swarms[key] = posted
+            with _registry_lock:
+                _swarms[key] = posted
 
     # A swarm is held here only while its payment may still land. Once it
     # is confirmed or has failed, the same call hires a new swarm.
     try:
         swarm = _confirmed(posted, config)
     except SwarmRefused:
-        _forget(key, lock, posted)
+        _forget(key, posted)
         raise
     except SwarmReadError as error:
         if error.status == 410:
-            _forget(key, lock, posted)
+            _forget(key, posted)
         raise
 
     if swarm.state not in CHECKING:
-        _forget(key, lock, posted)
+        _forget(key, posted)
 
     return swarm
 
@@ -288,6 +296,9 @@ def get_swarm(order: str, wait_seconds: float | None = None) -> Swarm:
         read into `result` once the swarm is done or the wait ends.
 
     Raises:
+        SwarmRefused: hire_swarm in this process paid for the swarm, and
+            BrainChain never recorded the payment before it expired.
+            Nothing was charged.
         SwarmReadError: BrainChain refused the read, holds no swarm with
             that id, deleted it, or could not be read before the wait
             ran out.
@@ -301,7 +312,9 @@ def get_swarm(order: str, wait_seconds: float | None = None) -> Swarm:
     config = hire._config()
     wait = config["wait_seconds"] if wait_seconds is None else _seconds(wait_seconds)
     deadline = time.monotonic() + wait
-    latest: Swarm | None = None
+    # A payment this process sent may reach BrainChain later than this read.
+    held = _held(order)
+    latest = None if held is None else _unread(held[1])
 
     while True:
         status, view = hire._read_order(order, config["payer_key"], SWARM_PATH)
@@ -310,8 +323,14 @@ def get_swarm(order: str, wait_seconds: float | None = None) -> Swarm:
             latest = _swarm(view, order)
             if latest.state in FINAL:
                 return _with_results(latest)
-        elif status in (400, 401, 403, 410) or (status == 404 and "error" in view):
+        elif status in (400, 401, 403, 410):
             raise SwarmReadError(_read_refusal(status, view), status, order)
+        elif status == 404 and "error" in view:
+            if held is None:
+                raise SwarmReadError(_read_refusal(status, view), status, order)
+            if _expired(held[1]):
+                _forget(*held)
+                raise SwarmRefused(NEVER_RECORDED)
 
         remaining = deadline - time.monotonic()
         if remaining <= 0:
@@ -436,13 +455,38 @@ def _payer(payer_key: str) -> str:
     return address
 
 
-def _forget(
-    key: tuple[str, str, bytes], lock: threading.Lock, posted: dict[str, Any]
-) -> None:
-    with lock:
+def _forget(key: tuple[str, str, bytes], posted: dict[str, Any]) -> None:
+    with _registry_lock:
         # A stale caller must not remove a newer swarm.
         if _swarms.get(key) is posted:
             _swarms.pop(key)
+
+
+def _held(order: str) -> tuple[tuple[str, str, bytes], dict[str, Any]] | None:
+    """The payment this process sent for the order, while BrainChain may not have recorded it yet."""
+    with _registry_lock:
+        for key, posted in _swarms.items():
+            if posted["order"] == order and not posted["settled"]:
+                return key, posted
+
+    return None
+
+
+def _expired(posted: dict[str, Any]) -> bool:
+    """Whether the signed payment has expired, so BrainChain can no longer take it."""
+    return time.time() > posted["expires"] + CLOCK_SKEW_SECONDS
+
+
+def _valid_until(headers: dict[str, str]) -> int:
+    """When the signed payment expires, in Unix seconds, as the payment itself says."""
+    payload = hire._signed(headers).get("payload") or {}
+    authorization = payload.get("authorization") or {}
+    permit = payload.get("permit2Authorization") or {}
+    until = str(authorization.get("validBefore", permit.get("deadline", "")))
+    if not until.isdigit():
+        raise ValueError("The signed payment does not say when it expires, so it was not sent.")
+
+    return int(until)
 
 
 def _pay(
@@ -464,14 +508,14 @@ def _pay(
 
     try:
         headers, order, payer = hire._sign_payment(challenge, config, quote)
+        expires = _valid_until(headers)
     except Exception as error:
         # Nothing has been sent yet.
         raise SwarmRefused(str(error)) from error
 
-    valid_seconds = quote.get("maxTimeoutSeconds", hire.PAYMENT_VALID_SECONDS)
     posted: dict[str, Any] = {
         "order": order,
-        "expires_at": time.monotonic() + int(valid_seconds),
+        "expires": expires,
         "settled": False,
         "tasks": tasks,
         "reply": {},
@@ -616,14 +660,8 @@ def _confirmed(posted: dict[str, Any], config: dict[str, Any]) -> Swarm:
         elif status in (400, 401, 403, 410):
             raise SwarmReadError(_read_refusal(status, view), status, order)
         # BrainChain saves a swarm before settling it; a host's own 404 proves nothing.
-        elif (
-            status == 404
-            and "error" in view
-            and time.monotonic() > posted["expires_at"]
-        ):
-            raise SwarmRefused(
-                "BrainChain never recorded the payment and it has expired, so nothing was charged."
-            )
+        elif status == 404 and "error" in view and _expired(posted):
+            raise SwarmRefused(NEVER_RECORDED)
 
         remaining = deadline - time.monotonic()
         if remaining <= 0:

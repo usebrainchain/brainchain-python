@@ -320,11 +320,18 @@ def _sign_payment(
         client.create_payment_payload(required)
     )
 
-    signed = json.loads(base64.b64decode(next(iter(headers.values()))))
+    signed = _signed(headers)
     if quote is not None and not _pays_quote(signed, quote):
         raise ValueError("The signed payment does not match BrainChain's quote.")
 
     return headers, _order_id(signed["payload"]), account.address
+
+
+def _signed(headers: dict[str, str]) -> dict[str, Any]:
+    """The payment a signed payment header carries."""
+    signed: dict[str, Any] = json.loads(base64.b64decode(next(iter(headers.values()))))
+
+    return signed
 
 
 def _is_quote(offer: Any, quote: dict[str, Any]) -> bool:
