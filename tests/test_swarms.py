@@ -37,7 +37,7 @@ def desk(monkeypatch):
         monkeypatch.setattr(tasks, "BRAINCHAIN_URL", desk.url)
         monkeypatch.setattr(swarms, "POLL_SECONDS", 0.01)
         monkeypatch.setattr(swarms, "RUNNING_POLL_SECONDS", 0.01)
-        monkeypatch.setattr(swarms, "CLOCK_SKEW_SECONDS", 0)
+        monkeypatch.setattr(tasks, "CLOCK_SKEW_SECONDS", 0)
         monkeypatch.setattr(swarms, "_swarms", {})
         monkeypatch.setattr(swarms, "_swarm_locks", {})
         monkeypatch.setenv("BRAINCHAIN_PAYER_KEY", KEY)

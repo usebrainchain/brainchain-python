@@ -7,6 +7,7 @@
 - A swarm is quoted before anything is signed. A quote above `budget_usd`, or above `BRAINCHAIN_MAX_PRICE_UNITS` for each task, is refused, and the signed transfer, by authorization or by Permit2, is checked to pay exactly the quoted amount to the quoted recipient.
 - A payment BrainChain is still checking is waited on and never paid again. For 15 minutes after a payment, an identical call returns the same swarm marked `duplicate`. A payment BrainChain never recorded counts as not charged only once its signed expiry has passed.
 - An error page from a proxy in front of BrainChain is never taken to mean nothing was charged: the swarm stays `unconfirmed` until BrainChain records the payment or the signed payment expires.
+- `hire_on_brainchain` takes a payment's expiry from what was signed, an hour when the offer names no limit, so an unrecorded payment counts as not charged only once it has expired.
 - Refusals raise exceptions that say whether anything was charged: `InvalidSwarm`, `OverBudget`, `NotEnoughAgents`, `SwarmUnavailable`, `SwarmRefused` and `SwarmReadError`. A payment Permit2 may not move yet is refused with how to approve it. The exceptions can be pickled.
 
 ## 0.1.3

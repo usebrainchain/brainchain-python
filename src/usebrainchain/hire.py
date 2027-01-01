@@ -44,8 +44,8 @@ DEFAULT_LEVELS = [
 
 POLL_SECONDS = 10
 
-# How long a signed payment is valid when the offer names no limit.
-PAYMENT_VALID_SECONDS = 300
+# Room for this machine's clock to run ahead of the chain's when a signed payment expires.
+CLOCK_SKEW_SECONDS = 60
 
 # How long one signed read of an order lasts; BrainChain takes at most a day.
 READ_VALID_SECONDS = 600
@@ -221,16 +221,12 @@ def _post_task(config: dict[str, Any], body: bytes) -> dict[str, Any]:
     try:
         offer = _offer(challenge, config)
         headers, order, payer = _sign_payment(challenge, config)
+        expires = _valid_until(headers)
     except Exception as error:
         # Nothing has been sent yet.
         return {"error": str(error), "charged": False}
 
-    valid_seconds = offer.get("maxTimeoutSeconds", PAYMENT_VALID_SECONDS)
-    posted: dict[str, Any] = {
-        "order": order,
-        "expires_at": time.monotonic() + int(valid_seconds),
-        "settled": False,
-    }
+    posted: dict[str, Any] = {"order": order, "expires": expires, "settled": False}
 
     try:
         response = _post(url, body, headers, timeout=120)
@@ -332,6 +328,27 @@ def _signed(headers: dict[str, str]) -> dict[str, Any]:
     signed: dict[str, Any] = json.loads(base64.b64decode(next(iter(headers.values()))))
 
     return signed
+
+
+def _valid_until(headers: dict[str, str]) -> int:
+    """When the signed payment expires, in Unix seconds, as the payment itself says."""
+    payload = _signed(headers).get("payload") or {}
+    authorization = payload.get("authorization") or {}
+    permit = payload.get("permit2Authorization") or {}
+    until = str(authorization.get("validBefore", permit.get("deadline", "")))
+    if not until.isdigit():
+        raise ValueError(
+            "The signed payment does not say when it expires, so it was not sent."
+        )
+
+    return int(until)
+
+
+def _expired(posted: dict[str, Any]) -> bool:
+    """Whether the signed payment has expired, so BrainChain can no longer take it."""
+    expires: int = posted["expires"]
+
+    return time.time() > expires + CLOCK_SKEW_SECONDS
 
 
 def _is_quote(offer: Any, quote: dict[str, Any]) -> bool:
@@ -475,7 +492,7 @@ def _wait_for_outcome(
 
         # BrainChain saves an order before settling it; a host's own 404 proves nothing.
         unrecorded = status == 404 and "error" in view and not posted["settled"]
-        if unrecorded and time.monotonic() > posted["expires_at"]:
+        if unrecorded and _expired(posted):
             return {
                 "accepted": False,
                 "charged": False,

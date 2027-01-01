@@ -28,9 +28,6 @@ RUNNING_POLL_SECONDS = 60
 # How long after paying for a swarm an identical call returns it instead of hiring another.
 REPEAT_SECONDS = 15 * 60
 
-# Room for this machine's clock to run ahead of the chain's when a signed payment expires.
-CLOCK_SKEW_SECONDS = 60
-
 # The swarm's own states: BrainChain is still checking the payment, or it ended.
 CHECKING = ("paying", "unconfirmed")
 FINAL = ("done", "failed")
@@ -359,7 +356,7 @@ def get_swarm(order: str, wait_seconds: float = 0) -> Swarm:
         elif status == 404 and "error" in view:
             if held is None:
                 raise SwarmReadError(_read_refusal(status, view), status, order)
-            if _expired(held[1]):
+            if hire._expired(held[1]):
                 _forget(*held)
                 raise SwarmRefused(NEVER_RECORDED)
 
@@ -519,27 +516,6 @@ def _held(order: str) -> tuple[tuple[str, str, bytes], dict[str, Any]] | None:
     return None
 
 
-def _expired(posted: dict[str, Any]) -> bool:
-    """Whether the signed payment has expired, so BrainChain can no longer take it."""
-    expires: int = posted["expires"]
-
-    return time.time() > expires + CLOCK_SKEW_SECONDS
-
-
-def _valid_until(headers: dict[str, str]) -> int:
-    """When the signed payment expires, in Unix seconds, as the payment itself says."""
-    payload = hire._signed(headers).get("payload") or {}
-    authorization = payload.get("authorization") or {}
-    permit = payload.get("permit2Authorization") or {}
-    until = str(authorization.get("validBefore", permit.get("deadline", "")))
-    if not until.isdigit():
-        raise ValueError(
-            "The signed payment does not say when it expires, so it was not sent."
-        )
-
-    return int(until)
-
-
 def _pay(
     config: dict[str, Any], body: bytes, tasks: int, budget: int | None
 ) -> dict[str, Any]:
@@ -559,7 +535,7 @@ def _pay(
 
     try:
         headers, order, payer = hire._sign_payment(challenge, config, quote)
-        expires = _valid_until(headers)
+        expires = hire._valid_until(headers)
     except Exception as error:
         # Nothing has been sent yet.
         raise SwarmRefused(str(error)) from error
@@ -718,7 +694,7 @@ def _confirmed(posted: dict[str, Any], config: dict[str, Any]) -> Swarm:
         elif status in (400, 401, 403, 410):
             raise SwarmReadError(_read_refusal(status, view), status, order)
         # BrainChain saves a swarm before settling it; a host's own 404 proves nothing.
-        elif status == 404 and "error" in view and _expired(posted):
+        elif status == 404 and "error" in view and hire._expired(posted):
             raise SwarmRefused(NEVER_RECORDED)
 
         remaining = deadline - time.monotonic()

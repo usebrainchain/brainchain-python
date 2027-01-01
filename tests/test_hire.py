@@ -80,6 +80,16 @@ def payment_required(*offers):
     )
 
 
+def signed_as_x402_signs(challenge, config):
+    """A payment header whose authorization lasts as x402 makes it: the offer's limit, or an hour."""
+    required = json.loads(base64.b64decode(challenge.headers["PAYMENT-REQUIRED"]))
+    seconds = required["accepts"][0]["maxTimeoutSeconds"] or 3600
+    payload = {"authorization": {"validBefore": str(int(time.time()) + seconds)}}
+    header = base64.b64encode(json.dumps({"payload": payload}).encode()).decode()
+
+    return {"PAYMENT-SIGNATURE": header}, ORDER, PAYER
+
+
 @pytest.fixture
 def api(monkeypatch):
     state = SimpleNamespace(
@@ -124,15 +134,8 @@ def api(monkeypatch):
     monkeypatch.delenv("BRAINCHAIN_MAX_PRICE_UNITS", raising=False)
     monkeypatch.setattr(brainchain, "_orders", {})
     monkeypatch.setattr(brainchain, "_task_locks", {})
-    monkeypatch.setattr(
-        brainchain,
-        "_sign_payment",
-        lambda challenge, config: (
-            {"PAYMENT-SIGNATURE": "x"},
-            ORDER,
-            PAYER,
-        ),
-    )
+    monkeypatch.setattr(brainchain, "CLOCK_SKEW_SECONDS", 0)
+    monkeypatch.setattr(brainchain, "_sign_payment", signed_as_x402_signs)
     monkeypatch.setattr(brainchain.requests, "post", post)
     monkeypatch.setattr(brainchain.requests, "get", get)
 
@@ -451,6 +454,29 @@ def test_an_unrecorded_payment_is_dropped_once_expired(
 
     assert reply["charged"] is False
     assert api.payments == 3
+
+
+def test_an_unrecorded_payment_is_held_until_the_signed_expiry(api, monkeypatch):
+    # An offer without a time limit is signed for an hour, whatever the offer says.
+    monkeypatch.setattr(brainchain, "_sign_payment", SIGN_PAYMENT)
+    api.challenge = payment_required(
+        offer(BASE, valid_seconds=0, name="USD Coin", version="2")
+    )
+    api.paid = brainchain.requests.Timeout()
+    api.missing = FakeResponse(*NO_ORDER)
+
+    reply = hire()
+
+    assert reply["pending"] is True
+    assert "charged" not in reply
+
+    clock = time.time
+    monkeypatch.setattr(brainchain.time, "time", lambda: clock() + 3601)
+    reply = hire()
+
+    assert reply["charged"] is False
+    assert "never recorded the payment" in reply["reason"]
+    assert api.payments == 1
 
 
 @pytest.mark.parametrize(
