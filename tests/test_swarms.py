@@ -302,6 +302,18 @@ def test_a_call_made_while_the_payment_is_checked_does_not_pay_again(desk, monke
     assert len(desk.payments) == 1
 
 
+def test_a_payment_still_being_taken_is_polled_and_never_paid_again(desk):
+    desk.paid_reply = "409"
+    desk.timeline = ["paying", "paying", "running"]
+
+    swarm = best_of()
+
+    assert swarm.state == "running"
+    assert swarm.order in desk.swarms
+    assert len(desk.payments) == 1
+    assert len(desk.reads) == 3
+
+
 def test_a_lost_reply_is_polled_and_never_paid_again(desk):
     desk.paid_reply = "drop"
 

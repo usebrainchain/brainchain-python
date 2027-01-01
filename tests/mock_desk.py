@@ -184,7 +184,9 @@ class Desk:
             signed = json.loads(base64.b64decode(payment))
             known = self.swarms.get(order_id(signed["payload"]))
             # A payment already taken is answered from its swarm and never settled again.
-            if known:
+            if known and known["state"] == "paying":
+                return 409, self.processing(known), {}
+            if known and known["state"] != "failed":
                 status = 502 if known["state"] == "unconfirmed" else 202
                 return status, self.answered(known), {}
 
@@ -253,6 +255,11 @@ class Desk:
             "timeline": list(self.timeline),
         }
         reply = self.paid_reply
+        if reply == "409":
+            # Another copy of this payment is still being settled.
+            swarm["state"] = "paying"
+            self.swarms[order] = swarm
+            return 409, self.processing(swarm), {}
         if reply == "402-never":
             return 402, {"error": "insufficient_funds"}, {}
         if reply == "402-failed":
@@ -513,6 +520,14 @@ class Desk:
             "status": f"/x402/swarms/{swarm['order']}",
             "state": swarm["state"],
             "tasks": swarm["tasks"],
+        }
+
+    @staticmethod
+    def processing(swarm: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "error": "This payment is already being processed.",
+            "order": swarm["order"],
+            "status": f"/x402/swarms/{swarm['order']}",
         }
 
     def read(
