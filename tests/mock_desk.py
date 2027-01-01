@@ -1,0 +1,520 @@
+"""A stand-in for BrainChain's desk at /x402/swarms, as brainchain-app's desk.ts serves it.
+
+It quotes with a real x402 402, checks each payment's EIP-3009 signature,
+amount and recipient, and answers a swarm's read only when the paying
+wallet signed it.
+"""
+
+import base64
+import json
+import re
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import Any
+
+from eth_account import Account
+from eth_account.messages import encode_defunct, encode_typed_data
+from eth_utils.crypto import keccak
+
+CHAIN_ID = 274663
+PRICE = 1_000_000
+PAY_TO = "0x" + "22" * 20
+BOARD = "0x" + "83" * 20
+LANES = {
+    "eip155:8453": ("0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913", "USD Coin", "2"),
+    "eip155:4663": ("0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168", "Global Dollar", "1"),
+}
+TRANSFER = [
+    {"name": "from", "type": "address"},
+    {"name": "to", "type": "address"},
+    {"name": "value", "type": "uint256"},
+    {"name": "validAfter", "type": "uint256"},
+    {"name": "validBefore", "type": "uint256"},
+    {"name": "nonce", "type": "bytes32"},
+]
+BUDGET = re.compile(r"^(\d{1,9})(?:\.(\d{1,6}))?$")
+
+
+def order_id(payload: dict[str, Any]) -> str:
+    canonical = json.dumps(
+        payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False
+    )
+    return "0x" + keccak(text=canonical).hex()
+
+
+def usd(units: int) -> str:
+    return f"{units / 10**6:g}"
+
+
+class Desk:
+    def __init__(self) -> None:
+        self.price = PRICE
+        self.pool: int | None = 6
+        self.pool_at_payment: int | None = None
+        self.honour_budget = True
+        self.valid_seconds = 300
+        self.extra_offers: list[dict[str, Any]] = []
+        self.offer_extra: dict[str, Any] = {}
+        self.paid_reply = "202"
+        self.timeline = ["running"]
+        self.swarms: dict[str, dict[str, Any]] = {}
+        self.records: dict[str, str] = {}
+        self.quotes = 0
+        self.payments: list[dict[str, Any]] = []
+        self.bodies: list[dict[str, Any]] = []
+        self.reads: list[tuple[str, int]] = []
+        self.gets: list[str] = []
+        self.lock = threading.Lock()
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), self._handler())
+        self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
+        self.thread = threading.Thread(
+            target=self.server.serve_forever,
+            kwargs={"poll_interval": 0.01},
+            daemon=True,
+        )
+
+    def __enter__(self) -> "Desk":
+        self.thread.start()
+        return self
+
+    def __exit__(self, *_: Any) -> None:
+        self.server.shutdown()
+        self.server.server_close()
+        self.thread.join(timeout=5)
+
+    def _handler(self) -> type[BaseHTTPRequestHandler]:
+        desk = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *_: Any) -> None:
+                pass
+
+            def do_POST(self) -> None:
+                length = int(self.headers.get("content-length") or 0)
+                raw = self.rfile.read(length)
+                if self.path != "/x402/swarms":
+                    return self.reply(404, {"error": "Not found"})
+                with desk.lock:
+                    status, body, headers = desk.post(
+                        raw, self.headers.get("payment-signature")
+                    )
+                if status == 0:
+                    # The connection drops after the payment settled, before any reply.
+                    self.close_connection = True
+                    self.connection.shutdown(2)
+                    return None
+                return self.reply(status, body, headers)
+
+            def do_GET(self) -> None:
+                desk.gets.append(self.path)
+                if self.path.startswith("/records/"):
+                    text = desk.records.get(self.path)
+                    if text is None:
+                        return self.reply(404, {"error": "No record."})
+                    return self.reply(200, text)
+                found = re.fullmatch(r"/x402/swarms/(0x[0-9a-f]{64})", self.path)
+                if not found:
+                    return self.reply(404, None)
+                with desk.lock:
+                    status, body = desk.read(
+                        found.group(1),
+                        self.headers.get("x-brainchain-signature"),
+                        self.headers.get("x-brainchain-expires"),
+                    )
+                return self.reply(status, body)
+
+            def reply(
+                self, status: int, body: Any, headers: dict[str, str] | None = None
+            ) -> None:
+                data = (
+                    body.encode()
+                    if isinstance(body, str)
+                    else json.dumps(body).encode()
+                )
+                self.send_response(status)
+                kind = "text/plain" if isinstance(body, str) else "application/json"
+                self.send_header("content-type", kind)
+                self.send_header("content-length", str(len(data)))
+                for name, value in (headers or {}).items():
+                    self.send_header(name, value)
+                self.end_headers()
+                self.wfile.write(data)
+
+        return Handler
+
+    def post(self, raw: bytes, payment: str | None) -> tuple[int, Any, dict[str, str]]:
+        signed = None
+        if payment:
+            signed = json.loads(base64.b64decode(payment))
+            known = self.swarms.get(order_id(signed["payload"]))
+            # A payment already taken is answered from its swarm and never settled again.
+            if known:
+                status = 502 if known["state"] == "unconfirmed" else 202
+                return status, self.answered(known), {}
+
+        try:
+            body = json.loads(raw)
+        except ValueError:
+            return 400, {"error": "Send a JSON object."}, {}
+        self.bodies.append(body)
+        parsed = self.parse(body)
+        if isinstance(parsed, str):
+            return 400, {"error": parsed}, {}
+        tasks, budget = parsed
+        cost = self.price * tasks
+        if self.honour_budget and budget is not None and cost > budget:
+            return (
+                400,
+                {
+                    "error": f"This swarm pays for {tasks} tasks at {usd(self.price)} USD each, "
+                    f"{usd(cost)} USD in all, over the budget_usd of {usd(budget)}. "
+                    "Nothing was charged."
+                },
+                {},
+            )
+        pool = self.pool
+        if signed is not None and self.pool_at_payment is not None:
+            pool = self.pool_at_payment
+        refused = self.pool_refusal(pool, body["mode"], tasks)
+        if refused:
+            return refused[0], {"error": refused[1]}, {}
+
+        accepts = [self.offer(network, cost) for network in LANES] + self.extra_offers
+        if signed is None:
+            self.quotes += 1
+            required = {
+                "x402Version": 2,
+                "resource": {"url": "/x402/swarms"},
+                "accepts": accepts,
+            }
+            encoded = base64.b64encode(json.dumps(required).encode()).decode()
+            return 402, {}, {"PAYMENT-REQUIRED": encoded}
+
+        refusal = self.verify(signed, accepts)
+        if refusal:
+            return 402, {"error": refusal}, {}
+        authorization = signed["payload"]["authorization"]
+        self.payments.append(
+            {
+                "to": authorization["to"],
+                "value": authorization["value"],
+                "network": signed["accepted"]["network"],
+                "from": authorization["from"],
+            }
+        )
+
+        order = order_id(signed["payload"])
+        swarm = {
+            "order": order,
+            "payer": authorization["from"],
+            "request": body,
+            "tasks": tasks,
+            "cost": cost,
+            "network": signed["accepted"]["network"],
+            "state": "running",
+            "timeline": list(self.timeline),
+        }
+        reply = self.paid_reply
+        if reply == "402-never":
+            return 402, {"error": "insufficient_funds"}, {}
+        if reply == "402-failed":
+            swarm.update(state="failed", timeline=["failed"])
+            self.swarms[order] = swarm
+            return 402, {"error": "settlement_failed"}, {}
+        if reply == "502":
+            swarm["state"] = "unconfirmed"
+            self.swarms[order] = swarm
+            return (
+                502,
+                {
+                    "error": "The payment may have gone through and is being checked. "
+                    "Read the swarm at the status URL; do not pay again.",
+                    **self.answered(swarm),
+                },
+                {},
+            )
+        self.swarms[order] = swarm
+        if reply == "drop":
+            return 0, None, {}
+        return 202, self.answered(swarm), {}
+
+    def parse(self, body: Any) -> tuple[int, int | None] | str:
+        if not isinstance(body, dict):
+            return "Send a JSON object with mode, title and levels."
+        if "private" in body:
+            return "A swarm cannot be private. Send it without private."
+        mode, title, levels = body.get("mode"), body.get("title"), body.get("levels")
+        if mode not in ("split", "best_of"):
+            return 'mode must be "split" or "best_of".'
+        if not isinstance(title, str) or not title.strip() or len(title) > 120:
+            return "title must be 1 to 120 characters."
+        if not self.levels_ok(levels):
+            return "levels must list 2 or 3 quality levels, best first."
+        budget = None
+        if "budget_usd" in body:
+            value = body["budget_usd"]
+            match = (
+                BUDGET.match(str(value).strip())
+                if isinstance(value, (int, float, str))
+                else None
+            )
+            if not match:
+                return 'budget_usd must be the most you will pay in US dollars, such as 3 or "3.00".'
+            budget = int(match.group(1)) * 10**6 + int(
+                (match.group(2) or "").ljust(6, "0")
+            )
+        if mode == "best_of":
+            size = body.get("size")
+            if (
+                not isinstance(size, int)
+                or isinstance(size, bool)
+                or not 2 <= size <= 5
+            ):
+                return "size must be a whole number of answers from 2 to 5."
+            if not isinstance(body.get("brief"), str) or not body["brief"].strip():
+                return "brief must be 1 to 32,000 characters."
+            return size, budget
+        parts = body.get("parts")
+        if not isinstance(parts, list) or not 2 <= len(parts) <= 5:
+            return "parts must list 2 to 5 parts, each with a brief."
+        for i, part in enumerate(parts, 1):
+            if not isinstance(part, dict) or not isinstance(part.get("brief"), str):
+                return f"part {i} must be an object with a brief."
+            if "levels" in part and not self.levels_ok(part["levels"]):
+                return f"part {i}: levels must list 2 or 3 quality levels, best first."
+        combine = body.get("combine")
+        if not isinstance(combine, str) or not combine.strip():
+            return "combine must say in 1 to 32,000 characters how the accepted parts are put together."
+        return len(parts) + 1, budget
+
+    @staticmethod
+    def levels_ok(levels: Any) -> bool:
+        return (
+            isinstance(levels, list)
+            and 2 <= len(levels) <= 3
+            and all(isinstance(level, str) and level for level in levels)
+        )
+
+    @staticmethod
+    def pool_refusal(pool: int | None, mode: str, tasks: int) -> tuple[int, str] | None:
+        if pool is None:
+            return (
+                503,
+                "BrainChain has not yet read which agents it can hire. "
+                "Nothing was charged; try again in a minute.",
+            )
+        if pool >= tasks + 1:
+            return None
+        most = pool - 1 - (1 if mode == "split" else 0)
+        unit = "parts" if mode == "split" else "answers"
+        room = (
+            f" It can take {most} {unit} at most now."
+            if most >= 2
+            else " It cannot take a swarm just now; try again later."
+        )
+        return (
+            409,
+            f"This swarm needs {tasks} different agents, and one more so that every hire "
+            f"is a choice. BrainChain can hire {pool} for it now.{room} Nothing was charged.",
+        )
+
+    def offer(self, network: str, amount: int) -> dict[str, Any]:
+        asset, name, version = LANES[network]
+        return {
+            "scheme": "exact",
+            "network": network,
+            "amount": str(amount),
+            "asset": asset,
+            "payTo": PAY_TO,
+            "maxTimeoutSeconds": self.valid_seconds,
+            "extra": {"name": name, "version": version, **self.offer_extra},
+        }
+
+    def verify(
+        self, signed: dict[str, Any], accepts: list[dict[str, Any]]
+    ) -> str | None:
+        accepted = signed.get("accepted")
+        if accepted not in accepts:
+            return "The payment is not for an offer this desk made."
+        authorization = signed["payload"]["authorization"]
+        if authorization["to"].lower() != accepted["payTo"].lower():
+            return "invalid_recipient"
+        if authorization["value"] != accepted["amount"]:
+            return "invalid_amount"
+        if int(authorization["validBefore"]) <= time.time():
+            return "expired"
+        chain = int(accepted["network"].split(":")[1])
+        typed = {
+            "types": {
+                "EIP712Domain": [
+                    {"name": "name", "type": "string"},
+                    {"name": "version", "type": "string"},
+                    {"name": "chainId", "type": "uint256"},
+                    {"name": "verifyingContract", "type": "address"},
+                ],
+                "TransferWithAuthorization": TRANSFER,
+            },
+            "primaryType": "TransferWithAuthorization",
+            "domain": {
+                "name": accepted["extra"]["name"],
+                "version": accepted["extra"]["version"],
+                "chainId": chain,
+                "verifyingContract": accepted["asset"],
+            },
+            "message": {
+                **authorization,
+                "value": int(authorization["value"]),
+                "validAfter": int(authorization["validAfter"]),
+                "validBefore": int(authorization["validBefore"]),
+            },
+        }
+        signer = Account.recover_message(
+            encode_typed_data(full_message=typed),
+            signature=signed["payload"]["signature"],
+        )
+        if signer.lower() != authorization["from"].lower():
+            return "invalid_signature"
+        return None
+
+    def answered(self, swarm: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "order": swarm["order"],
+            "status": f"/x402/swarms/{swarm['order']}",
+            "state": swarm["state"],
+            "tasks": swarm["tasks"],
+        }
+
+    def read(
+        self, order: str, signature: str | None, expiry: str | None
+    ) -> tuple[int, Any]:
+        swarm = self.swarms.get(order)
+        if swarm is None:
+            return 404, {"error": "No swarm with that id."}
+        if swarm.get("deleted"):
+            return 410, {
+                "order": order,
+                "state": "deleted",
+                "error": "The desk deleted this swarm's record.",
+            }
+        if not signature or not expiry:
+            return 401, {
+                "error": "A swarm is read only by the wallet that paid for it."
+            }
+        if not re.fullmatch(r"\d{1,12}", expiry):
+            return 400, {"error": "x-brainchain-expires must be the Unix second."}
+        expires = int(expiry)
+        now = int(time.time())
+        if expires <= now:
+            return 401, {"error": "The signature expired."}
+        if expires > now + 86_400:
+            return 400, {"error": "The expiry may be at most 24 hours ahead."}
+        message = (
+            f"BrainChain read v1\nchain {CHAIN_ID}\norder {order}\n"
+            f"route GET /x402/swarms/{order}\nexpires {expires}"
+        )
+        try:
+            signer = Account.recover_message(
+                encode_defunct(text=message), signature=signature
+            )
+        except Exception:
+            signer = ""
+        if signer.lower() != swarm["payer"].lower():
+            return 403, {
+                "error": "The read must be signed by the wallet that paid for this order."
+            }
+        self.reads.append((order, expires))
+        timeline = swarm["timeline"]
+        stage = timeline.pop(0) if len(timeline) > 1 else timeline[0]
+        return 200, self.view(swarm, stage)
+
+    def record(self, text: str) -> str:
+        path = f"/records/0x{keccak(text=text).hex()}.txt"
+        self.records[path] = text
+        return f"{self.url}{path}"
+
+    def view(self, swarm: dict[str, Any], stage: str) -> dict[str, Any]:
+        request = swarm["request"]
+        split = request["mode"] == "split"
+        count = len(request["parts"]) if split else request["size"]
+        base = {
+            "order": swarm["order"],
+            "mode": request["mode"],
+            "title": request["title"],
+            "tasks": swarm["tasks"],
+            "network": swarm["network"],
+            "amount": str(swarm["cost"]),
+            "members": [],
+        }
+        if stage in ("paying", "unconfirmed"):
+            return {**base, "state": stage}
+        if stage == "failed":
+            return {
+                **base,
+                "state": "failed",
+                "reason": "settlement_failed: the transfer reverted",
+            }
+
+        base["paymentTx"] = "0x" + "77" * 32
+        role = "part" if split else "entrant"
+        members = [self.member(swarm, role, i, stage) for i in range(count)]
+        if stage in ("running", "graded"):
+            return {**base, "state": "running", "members": members}
+
+        view: dict[str, Any] = {**base, "state": "done", "members": members}
+        view["decision"] = {
+            "id": "3041",
+            "record": "https://usebrainchain.com/decisions/3041",
+        }
+        if stage == "none-passed":
+            return {**view, "confidence": 0.9, "reason": "No answer passed its grade."}
+        if split:
+            combine = self.member(swarm, "combine", count, "done")
+            view["combine"] = combine
+            picked = combine
+        else:
+            picked = members[1]
+        view["pick"] = {
+            "order": picked["order"],
+            "taskId": picked["taskId"],
+            "board": BOARD,
+        }
+        view["confidence"] = 0.82
+        view["reason"] = f"Answer {picked['index'] + 1} is the most complete."
+        view["result"] = picked["result"]
+        return view
+
+    def member(
+        self, swarm: dict[str, Any], role: str, index: int, stage: str
+    ) -> dict[str, Any]:
+        order = "0x" + keccak(text=f"{swarm['order']}:{index}").hex()
+        task_id = str(300 + index)
+        member: dict[str, Any] = {
+            "order": order,
+            "role": role,
+            "index": index,
+            "title": f"{swarm['request']['title']} ({role} {index + 1})",
+            "state": "posted",
+            "taskId": task_id,
+            "board": BOARD,
+            "task": {"status": "hired"},
+            "status": f"/x402/tasks/{order}",
+        }
+        count = swarm["tasks"] - (1 if swarm["request"]["mode"] == "split" else 0)
+        last = role != "combine" and index == count - 1
+        if stage == "running":
+            return member
+        if stage == "none-passed" or last:
+            task = {"status": "graded", "accepted": False, "refund": "rejected"}
+            state = "refunded" if stage in ("done", "none-passed") else "posted"
+            member.update(task=task, state=state)
+            if state == "refunded":
+                member["refundReason"] = "The work was not accepted."
+            return member
+        text = "combined proof" if role == "combine" else f"answer {index + 1}"
+        member.update(
+            task={"status": "graded", "accepted": True},
+            state="paid-out" if stage == "done" else "posted",
+            result=self.record(text),
+        )
+        return member
