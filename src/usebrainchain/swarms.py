@@ -116,12 +116,14 @@ class NotEnoughAgents(SwarmRefused):
 
 
 class SwarmUnavailable(SwarmRefused):
-    """The desk did not take the swarm, and nothing was charged.
+    """BrainChain could not take the swarm just now (5xx), and nothing was charged. Try again."""
 
-    `status` is 404 when the desk does not take swarms at all, and
-    nothing was signed: hire each part, or the brief, as a task of its
-    own with hire_on_brainchain. A 5xx means BrainChain could not take
-    the swarm just now: try again shortly.
+
+class SwarmsNotOffered(SwarmRefused):
+    """The desk does not take swarms (404), so nothing was signed or charged.
+
+    Hiring the same swarm again will not help: hire each part, or the
+    brief, as a task of its own with hire_on_brainchain.
     """
 
 
@@ -274,8 +276,9 @@ def hire_swarm(
             for this many tasks. Nothing was signed.
         NotEnoughAgents: BrainChain cannot hire that many different
             agents now; can_take says how many it can.
-        SwarmUnavailable: The desk does not take swarms (status 404), or
-            BrainChain could not take the swarm just now (5xx).
+        SwarmsNotOffered: The desk does not take swarms. Nothing was
+            signed.
+        SwarmUnavailable: BrainChain could not take the swarm just now.
         SwarmRefused: The payment was refused or did not settle.
         SwarmReadError: The paid swarm could not be read, and its payment
             stands. Call again with the same arguments to read it again
@@ -587,7 +590,7 @@ def _pay(
             if mode == "split"
             else "the brief as a single task"
         )
-        raise SwarmUnavailable(
+        raise SwarmsNotOffered(
             f"The desk at {hire.BRAINCHAIN_URL} does not take swarms, so nothing was "
             f"signed. Nothing was charged. Post {alone} with hire_on_brainchain instead.",
             404,

@@ -17,6 +17,7 @@ from usebrainchain import (
     OverBudget,
     SwarmReadError,
     SwarmRefused,
+    SwarmsNotOffered,
     SwarmUnavailable,
     get_swarm,
     hire_swarm,
@@ -525,13 +526,15 @@ def test_a_desk_that_takes_no_swarms_is_refused_before_signing(
 ):
     desk.takes_swarms = False
 
-    with pytest.raises(SwarmUnavailable) as refused:
+    with pytest.raises(SwarmsNotOffered) as refused:
         best_of() if mode == "best_of" else split()
 
     assert str(refused.value) == (
         f"The desk at {desk.url} does not take swarms, so nothing was signed. "
         f"Nothing was charged. Post {alone} with hire_on_brainchain instead."
     )
+    # Retrying on SwarmUnavailable must never retry this.
+    assert not isinstance(refused.value, SwarmUnavailable)
     assert isinstance(refused.value, SwarmRefused)
     assert refused.value.status == 404
     assert refused.value.charged is False
@@ -1130,6 +1133,7 @@ def test_an_unreachable_desk_charges_nothing(desk, monkeypatch):
         OverBudget("Over budget_usd.", quote=3_000_000, limit=2_500_000),
         NotEnoughAgents("BrainChain can hire 3 for it now.", 409, 2),
         SwarmUnavailable("Try again.", 503),
+        SwarmsNotOffered("The desk does not take swarms.", 404),
         SwarmReadError("BrainChain answered 404.", 404, "0x" + "ab" * 32),
     ],
 )
