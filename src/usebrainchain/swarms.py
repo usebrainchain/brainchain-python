@@ -18,6 +18,9 @@ PERMIT2 = "0x000000000022D473030F116dDEE9F6B43aC78BA3"
 
 POLL_SECONDS = 10
 
+# How long after paying for a swarm an identical call returns it instead of hiring another.
+REPEAT_SECONDS = 15 * 60
+
 # Room for this machine's clock to run ahead of the chain's when a signed payment expires.
 CLOCK_SKEW_SECONDS = 60
 
@@ -159,7 +162,9 @@ class Swarm:
 
     `state` is one of paying, unconfirmed, failed, paid, running and
     done. `result` is the picked member's accepted text, set once the
-    swarm is done and its pick passed.
+    swarm is done and its pick passed. `duplicate` is True when
+    hire_swarm returned a swarm an identical earlier call paid for, and
+    paid nothing itself.
     """
 
     order: str
@@ -179,6 +184,7 @@ class Swarm:
     amount: str | None
     payment_tx: str | None
     status_url: str
+    duplicate: bool = False
 
     @property
     def done(self) -> bool:
@@ -208,8 +214,9 @@ def hire_swarm(
 
     If BrainChain is still checking the payment when
     BRAINCHAIN_WAIT_SECONDS runs out, the swarm comes back with state
-    unconfirmed. An identical call in this process then waits on that
-    payment and never pays again. Once a payment is confirmed, an
+    unconfirmed. An identical call in this process pays nothing while
+    that payment may still land, or for 15 minutes after it was made:
+    it returns the same swarm, with duplicate True. After that, an
     identical call hires a new swarm.
 
     Args:
@@ -252,17 +259,22 @@ def hire_swarm(
     # The payer is part of the key: the same job paid by another wallet is another swarm.
     key = (config["network"], payer, body)
     with _registry_lock:
+        _drop_lapsed()
         lock = _swarm_locks.setdefault(key, threading.Lock())
 
     with lock:
         posted = _swarms.get(key)
+        repeat = posted is not None
         if posted is None:
             posted = _pay(config, body, tasks, budget)
             with _registry_lock:
                 _swarms[key] = posted
 
-    # A swarm is held here only while its payment may still land. Once it
-    # is confirmed or has failed, the same call hires a new swarm.
+    if posted["swarm"] is not None:
+        return replace(posted["swarm"], duplicate=True)
+
+    # A swarm is held here while its payment may still land, and once it is
+    # confirmed, for REPEAT_SECONDS after it was paid. A failed one is let go.
     try:
         swarm = _confirmed(posted, config)
     except SwarmRefused:
@@ -274,9 +286,9 @@ def hire_swarm(
         raise
 
     if swarm.state not in CHECKING:
-        _forget(key, posted)
+        posted["swarm"] = swarm
 
-    return swarm
+    return replace(swarm, duplicate=True) if repeat else swarm
 
 
 def get_swarm(order: str, wait_seconds: float | None = None) -> Swarm:
@@ -462,11 +474,23 @@ def _forget(key: tuple[str, str, bytes], posted: dict[str, Any]) -> None:
             _swarms.pop(key)
 
 
+def _drop_lapsed() -> None:
+    """Let go of confirmed swarms paid more than REPEAT_SECONDS ago. Hold _registry_lock."""
+    lapsed = time.monotonic() - REPEAT_SECONDS
+    for key, posted in list(_swarms.items()):
+        if posted["swarm"] is not None and posted["paid_at"] < lapsed:
+            del _swarms[key]
+
+
 def _held(order: str) -> tuple[tuple[str, str, bytes], dict[str, Any]] | None:
     """The payment this process sent for the order, while BrainChain may not have recorded it yet."""
     with _registry_lock:
         for key, posted in _swarms.items():
-            if posted["order"] == order and not posted["settled"]:
+            if (
+                posted["order"] == order
+                and not posted["settled"]
+                and posted["swarm"] is None
+            ):
                 return key, posted
 
     return None
@@ -516,9 +540,11 @@ def _pay(
     posted: dict[str, Any] = {
         "order": order,
         "expires": expires,
+        "paid_at": time.monotonic(),
         "settled": False,
         "tasks": tasks,
         "reply": {},
+        "swarm": None,
     }
 
     try:

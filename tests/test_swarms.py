@@ -296,6 +296,7 @@ def test_a_call_made_while_the_payment_is_checked_does_not_pay_again(desk, monke
         "unconfirmed",
         "running",
     ]
+    assert [first.duplicate, second.duplicate, third.duplicate] == [False, True, True]
     assert first.order == second.order == third.order
     assert len(desk.payments) == 1
 
@@ -407,14 +408,16 @@ def test_get_swarm_follows_an_unrecorded_payment_until_it_expires(desk, monkeypa
     post = tasks._post
     monkeypatch.setattr(tasks, "_post", lost_after_quote(post))
     monkeypatch.setenv("BRAINCHAIN_WAIT_SECONDS", "0")
-    desk.valid_seconds = 1
     hired = best_of()
 
     assert hired.state == "unconfirmed"
-    assert get_swarm(hired.order, wait_seconds=0).state == "unconfirmed"
+    assert get_swarm(hired.order, wait_seconds=0.05).state == "unconfirmed"
 
+    # Past the 300 seconds the payment was signed for.
+    clock = time.time
+    monkeypatch.setattr(swarms.time, "time", lambda: clock() + 301)
     with pytest.raises(SwarmRefused, match="never recorded the payment") as refused:
-        get_swarm(hired.order, wait_seconds=5)
+        get_swarm(hired.order)
 
     assert refused.value.charged is False
     monkeypatch.setattr(tasks, "_post", post)
@@ -557,11 +560,25 @@ def test_different_swarms_are_never_merged(desk, monkeypatch, other):
     assert len(desk.payments) == 2
 
 
-def test_a_confirmed_swarm_is_not_replayed_for_a_later_call(desk):
+def test_an_identical_call_within_fifteen_minutes_returns_the_first_swarm(
+    desk, monkeypatch
+):
     first = best_of()
+    reads = len(desk.reads)
     second = best_of()
 
-    assert first.order != second.order
+    assert not first.duplicate
+    assert second.duplicate
+    assert second.order == first.order
+    assert second.members == first.members
+    assert len(desk.reads) == reads
+    assert len(desk.payments) == 1
+
+    monkeypatch.setattr(swarms, "REPEAT_SECONDS", 0)
+    third = best_of()
+
+    assert not third.duplicate
+    assert third.order != first.order
     assert len(desk.payments) == 2
 
 
