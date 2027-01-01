@@ -6,7 +6,7 @@ import pytest
 import requests
 from eth_account import Account
 from eth_account.messages import encode_defunct
-from mock_desk import BOARD, PAY_TO, Desk
+from mock_desk import BOARD, PAY_TO, PROXY_PAGE, Desk
 from x402 import x402ClientSync
 
 from usebrainchain import (
@@ -334,8 +334,24 @@ def test_a_proxys_5xx_after_the_payment_was_taken_is_followed_not_refused(desk):
     assert len(desk.payments) == 1
 
 
-def test_a_proxys_5xx_before_brainchain_saw_the_payment_charges_nothing(desk):
-    desk.paid_reply = "proxy-503-before"
+def test_a_proxys_5xx_while_brainchain_checks_the_payment_is_followed(desk):
+    desk.paid_reply = "proxy-503-checking"
+
+    swarm = best_of()
+
+    assert swarm.state == "running"
+    assert desk.unsaved == [swarm.order]
+    assert len(desk.payments) == 1
+
+
+def test_a_proxys_5xx_before_any_payment_charges_nothing(desk, monkeypatch, signings):
+    def proxy(url, body, headers, timeout):
+        response = requests.Response()
+        response.status_code = 503
+        response._content = PROXY_PAGE.encode()
+        return response
+
+    monkeypatch.setattr(tasks, "_post", proxy)
 
     with pytest.raises(SwarmUnavailable) as refused:
         best_of()
@@ -343,9 +359,29 @@ def test_a_proxys_5xx_before_brainchain_saw_the_payment_charges_nothing(desk):
     assert str(refused.value) == (
         "BrainChain answered 503. Nothing was charged; try again shortly."
     )
-    assert refused.value.charged is False
-    assert desk.swarms == {}
+    assert signings == []
 
+
+def test_a_proxys_5xx_is_possibly_charged_until_the_payment_expires(
+    desk, monkeypatch, signings
+):
+    desk.paid_reply = "proxy-503-before"
+    monkeypatch.setenv("BRAINCHAIN_WAIT_SECONDS", "0")
+
+    swarm = best_of()
+
+    assert swarm.state == "unconfirmed"
+    assert swarm.order not in desk.swarms
+    assert best_of().order == swarm.order
+    assert len(signings) == 1
+
+    # Past the 300 seconds the payment was signed for.
+    clock = time.time
+    monkeypatch.setattr(swarms.time, "time", lambda: clock() + 301)
+    with pytest.raises(SwarmRefused, match="never recorded the payment") as refused:
+        get_swarm(swarm.order)
+
+    assert refused.value.charged is False
     desk.paid_reply = "202"
     assert best_of().state == "running"
     assert len(desk.payments) == 1

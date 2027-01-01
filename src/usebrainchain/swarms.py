@@ -224,8 +224,10 @@ def hire_swarm(
     a swarm takes hours to finish.
 
     If BrainChain is still checking the payment when
-    BRAINCHAIN_WAIT_SECONDS runs out, the swarm comes back with state
-    unconfirmed. An identical call in this process pays nothing while
+    BRAINCHAIN_WAIT_SECONDS runs out, or its answer to the payment was
+    lost or does not say whether anything was charged, the swarm comes
+    back with state unconfirmed. An identical call in this process pays
+    nothing while
     that payment may still land, or for 15 minutes after it was made:
     it returns the same swarm, with duplicate True. After that, an
     identical call hires a new swarm.
@@ -591,15 +593,18 @@ def _pay(
         return posted
 
     # BrainChain refuses these before it settles anything, and says so when a
-    # 5xx of its own charged nothing. A 402 can also answer a settlement it could
-    # not confirm and still holds, and a proxy's 5xx can come after the payment
-    # was taken: only a read of the swarm tells.
+    # 5xx of its own charged nothing. It sends its own 402 or 412 either before
+    # it records a payment or once the swarm is recorded, so a read tells which.
+    # Anything else, such as a proxy's error page, can come while BrainChain is
+    # still taking the payment: the swarm is followed until the payment lands
+    # or its signature expires.
     said = reply.get("error")
     refused = (
         status in (400, 409)
         or (status >= 500 and isinstance(said, str) and "Nothing was charged" in said)
         or (
-            (status in (402, 412) or status >= 500)
+            status in (402, 412)
+            and isinstance(said, str)
             and hire._never_charged(order, config["payer_key"], SWARM_PATH)
         )
     )

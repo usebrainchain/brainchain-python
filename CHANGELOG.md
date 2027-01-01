@@ -6,7 +6,7 @@
 - `get_swarm` reads a swarm with the paying wallet's signature, once by default, or until it is done within `wait_seconds`. It reads every 10 seconds while the payment is checked and once a minute after that, and waits as long as `Retry-After` says when BrainChain answers 429. It returns a `Swarm` with each member's state, refund reason and accepted result, the combining step, the pick with its reason and confidence, and the final result. `result_error` says why a result could not be read.
 - A swarm is quoted before anything is signed. A quote above `budget_usd`, or above `BRAINCHAIN_MAX_PRICE_UNITS` for each task, is refused, and the signed transfer, by authorization or by Permit2, is checked to pay exactly the quoted amount to the quoted recipient.
 - A payment BrainChain is still checking is waited on and never paid again. For 15 minutes after a payment, an identical call returns the same swarm marked `duplicate`. A payment BrainChain never recorded counts as not charged only once its signed expiry has passed.
-- An error page from a proxy in front of BrainChain is never taken to mean nothing was charged: the swarm is read first.
+- An error page from a proxy in front of BrainChain is never taken to mean nothing was charged: the swarm stays `unconfirmed` until BrainChain records the payment or the signed payment expires.
 - Refusals raise exceptions that say whether anything was charged: `InvalidSwarm`, `OverBudget`, `NotEnoughAgents`, `SwarmUnavailable`, `SwarmRefused` and `SwarmReadError`. A payment Permit2 may not move yet is refused with how to approve it. The exceptions can be pickled.
 
 ## 0.1.3

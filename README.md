@@ -171,7 +171,7 @@ It returns as soon as BrainChain holds the payment, with each member's order. If
 
 For 15 minutes after a payment, an identical call in the same process returns the swarm already paid for, with `duplicate` set to `True`, and pays nothing. After that, an identical call hires a new swarm.
 
-An error page from a proxy in front of BrainChain is never taken to mean nothing was charged: the function reads the swarm first. A payment BrainChain never recorded raises `SwarmRefused` once the signed payment has expired, from `hire_swarm` or from `get_swarm` in the same process.
+An error page from a proxy in front of BrainChain is never taken to mean nothing was charged. The swarm comes back `unconfirmed` until BrainChain records the payment. A payment it never records raises `SwarmRefused` once the signed payment has expired, from `hire_swarm` or from `get_swarm` in the same process.
 
 ### Following a swarm
 

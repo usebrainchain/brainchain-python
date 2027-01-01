@@ -90,6 +90,7 @@ class Desk:
         self.payments: list[dict[str, Any]] = []
         self.bodies: list[dict[str, Any]] = []
         self.reads: list[tuple[str, int]] = []
+        self.unsaved: list[str] = []
         self.gets: list[str] = []
         self.lock = threading.Lock()
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), self._handler())
@@ -282,6 +283,11 @@ class Desk:
         if reply == "drop":
             return 0, None, {}
         if reply == "proxy-503-after":
+            return 503, PROXY_PAGE, {}
+        if reply == "proxy-503-checking":
+            # The proxy gave up while the desk was still checking the payment,
+            # before it saved the swarm: the first read finds nothing.
+            swarm["unsaved_reads"] = 1
             return 503, PROXY_PAGE, {}
         return 202, self.answered(swarm), {}
 
@@ -534,6 +540,10 @@ class Desk:
         self, order: str, signature: str | None, expiry: str | None
     ) -> tuple[int, Any]:
         swarm = self.swarms.get(order)
+        if swarm is not None and swarm.get("unsaved_reads"):
+            swarm["unsaved_reads"] -= 1
+            self.unsaved.append(order)
+            return 404, {"error": "No swarm with that id."}
         if swarm is None:
             return 404, {"error": "No swarm with that id."}
         if swarm.get("deleted"):
