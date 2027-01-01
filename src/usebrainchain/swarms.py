@@ -5,8 +5,8 @@ import threading
 import time
 from dataclasses import dataclass, replace
 from datetime import timezone
-from email.utils import parsedate_to_datetime
 from decimal import ROUND_DOWN, Decimal, InvalidOperation
+from email.utils import parsedate_to_datetime
 from typing import Any
 
 import requests
@@ -283,8 +283,9 @@ def hire_swarm(
             with _registry_lock:
                 _swarms[key] = posted
 
-    if posted["swarm"] is not None:
-        return replace(posted["swarm"], duplicate=True)
+    first: Swarm | None = posted["swarm"]
+    if first is not None:
+        return replace(first, duplicate=True)
 
     # A swarm is held here while its payment may still land, and once it is
     # confirmed, for REPEAT_SECONDS after it was paid. A failed one is let go.
@@ -518,7 +519,9 @@ def _held(order: str) -> tuple[tuple[str, str, bytes], dict[str, Any]] | None:
 
 def _expired(posted: dict[str, Any]) -> bool:
     """Whether the signed payment has expired, so BrainChain can no longer take it."""
-    return time.time() > posted["expires"] + CLOCK_SKEW_SECONDS
+    expires: int = posted["expires"]
+
+    return time.time() > expires + CLOCK_SKEW_SECONDS
 
 
 def _valid_until(headers: dict[str, str]) -> int:
@@ -528,7 +531,9 @@ def _valid_until(headers: dict[str, str]) -> int:
     permit = payload.get("permit2Authorization") or {}
     until = str(authorization.get("validBefore", permit.get("deadline", "")))
     if not until.isdigit():
-        raise ValueError("The signed payment does not say when it expires, so it was not sent.")
+        raise ValueError(
+            "The signed payment does not say when it expires, so it was not sent."
+        )
 
     return int(until)
 
@@ -589,10 +594,10 @@ def _pay(
     # 5xx of its own charged nothing. A 402 can also answer a settlement it could
     # not confirm and still holds, and a proxy's 5xx can come after the payment
     # was taken: only a read of the swarm tells.
-    error = reply.get("error")
+    said = reply.get("error")
     refused = (
         status in (400, 409)
-        or (status >= 500 and isinstance(error, str) and "Nothing was charged" in error)
+        or (status >= 500 and isinstance(said, str) and "Nothing was charged" in said)
         or (
             (status in (402, 412) or status >= 500)
             and hire._never_charged(order, config["payer_key"], SWARM_PATH)
@@ -669,7 +674,9 @@ def _refusal(
     if status >= 500:
         if not hire._json_body(response).get("error"):
             # A proxy's error page says nothing a caller can use.
-            message = f"BrainChain answered {status}. Nothing was charged; try again shortly."
+            message = (
+                f"BrainChain answered {status}. Nothing was charged; try again shortly."
+            )
         return SwarmUnavailable(message, status)
     if quote and any(code in message for code in hire.UNFUNDED):
         price = int(quote["amount"]) / 10**6
@@ -879,16 +886,24 @@ def _with_results(swarm: Swarm) -> Swarm:
 
 def _record(url: str) -> tuple[str | None, str | None]:
     """A result's text, or why it could not be read."""
+    where = f"It is at {url}."
     # A result can link a worker's own URL; only BrainChain's is read.
     if not url.startswith(f"{hire.BRAINCHAIN_URL}/records/"):
-        return None, f"The result is kept off BrainChain, so it was not fetched. It is at {url}."
+        return (
+            None,
+            f"The result is kept off BrainChain, so it was not fetched. {where}",
+        )
     try:
         response = requests.get(url, timeout=30, allow_redirects=False)
     except requests.RequestException as error:
-        return None, f"The result could not be fetched ({type(error).__name__}). It is at {url}."
+        return (
+            None,
+            f"The result could not be fetched ({type(error).__name__}). {where}",
+        )
     if response.status_code != 200:
-        return None, (
-            f"The result could not be fetched (HTTP {response.status_code}). It is at {url}."
+        return (
+            None,
+            f"The result could not be fetched (HTTP {response.status_code}). {where}",
         )
 
     return response.text, None

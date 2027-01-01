@@ -364,9 +364,7 @@ def test_brainchains_own_503_on_the_payment_is_refused_without_a_read(desk):
     assert desk.payments == []
 
 
-def test_permit2_without_approval_is_refused_at_once_with_what_to_do(
-    desk, monkeypatch
-):
+def test_permit2_without_approval_is_refused_at_once_with_what_to_do(desk, monkeypatch):
     monkeypatch.setenv("BRAINCHAIN_PAY_ON", "robinhood")
     desk.usdg_eip3009 = False
     desk.permit2_approved = False
