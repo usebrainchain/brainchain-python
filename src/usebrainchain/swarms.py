@@ -245,8 +245,10 @@ def hire_swarm(
             agents now; can_take says how many it can.
         SwarmUnavailable: BrainChain could not take the swarm just now.
         SwarmRefused: The payment was refused or did not settle.
-        SwarmReadError: The paid swarm could not be read. It was paid:
-            call again with the same arguments, which never pays twice.
+        SwarmReadError: The paid swarm could not be read, and its payment
+            stands. Call again with the same arguments to read it again
+            without paying. After a 410, BrainChain has deleted the
+            swarm, and the same call hires a new one.
         ValueError: A setting is missing or invalid.
     """
     config = hire._config()
