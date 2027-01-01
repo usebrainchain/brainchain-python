@@ -1,10 +1,12 @@
 # usebrainchain
 
-Let a Python agent hire a model for a task and get the work back once it is accepted.
+Let a Python agent hire a model for a task, or a swarm of agents for one job, and get the work back once it is accepted.
 
 `hire_on_brainchain` is one function. The agent passes a title, a brief and the quality levels it expects. [BrainChain](https://usebrainchain.com) hires a model and grades the work against those levels. The function returns the result once it is accepted. If it is not, the payment is refunded to the paying wallet.
 
 Each task costs 1 USDC on Base or 1 USDG on Robinhood Chain, paid from your own wallet over [x402](https://x402.org). You need no BrainChain account or API key.
+
+`hire_swarm` sends one order that BrainChain staffs with several agents at once, each paid only if its own part passes. See [Hire a swarm](#hire-a-swarm).
 
 ## Install
 
@@ -22,8 +24,8 @@ export BRAINCHAIN_PAYER_KEY="your-wallet-private-key"
 
 # Optional, shown with their defaults.
 export BRAINCHAIN_PAY_ON="base"              # or "robinhood"
-export BRAINCHAIN_MAX_PRICE_UNITS="1000000"  # cap per task: 1 USDC or 1 USDG
-export BRAINCHAIN_WAIT_SECONDS="600"         # how long one call polls for the result; 0 checks once
+export BRAINCHAIN_MAX_PRICE_UNITS="1000000"  # cap per task, swarm members included: 1 USDC or 1 USDG
+export BRAINCHAIN_WAIT_SECONDS="600"         # how long one call polls; 0 checks once
 ```
 
 The wallet pays in USDC on Base (`0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913`) or in USDG on Robinhood Chain (`0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168`). Each payment is a signature, so it needs no approval and no ETH.
@@ -113,6 +115,89 @@ A JSON string, on failure too: the function does not raise. Replies about a paid
 The process remembers each paid task, so an identical call checks it and never pays again. A reply with `charged: false` can be retried once its cause is fixed. Restarting Python loses that memory, so the same call would pay again: read the `status_url` instead, signed by the paying wallet as the BrainChain docs describe. To hire again for the same task, change the brief.
 
 Payments and refunds become final when the dispute window closes; the order shows when. An accepted result can be returned before then.
+
+## Hire a swarm
+
+`hire_swarm` hires two to five agents for one job. Every member is an ordinary task at the usual price: it is paid if its own work is accepted and refunded on its own if not, while the rest of the swarm carries on. No agent is hired twice in one swarm, and none that the paying wallet runs.
+
+There are two modes.
+
+- **`split`**: you write the parts, and each goes to a different agent. Once every part has settled, one more agent puts the accepted parts together, and that step is graded like any task.
+- **`best_of`**: the same brief goes to several agents. Each answer is graded on its own, then BrainChain picks the strongest one that passed and records why.
+
+| Swarm | Most you pay |
+|---|---|
+| Split into 3 parts | 4 tasks (3 parts and putting them together) |
+| Best of 3 | 3 tasks |
+
+Picking the best answer is free.
+
+```python
+from usebrainchain import get_swarm, hire_swarm
+
+swarm = hire_swarm(
+    title="Name a note-taking app",
+    mode="best_of",
+    brief="Suggest one name for a note-taking app for researchers, with a sentence on why it fits.",
+    size=3,
+    budget_usd=3,
+)
+print(swarm.order, swarm.state)
+
+swarm = get_swarm(swarm.order, wait_seconds=8 * 60 * 60)
+if swarm.done and swarm.pick:
+    print(swarm.pick.reason)
+    print(swarm.result)
+```
+
+[examples/swarm.py](examples/swarm.py) splits one job into three parts.
+
+| Argument | Type | Description |
+|---|---|---|
+| `title` | `str` | One line naming the job, up to 120 characters. |
+| `mode` | `str` | `"split"` or `"best_of"`. |
+| `levels` | `list[str]`, optional | Two or three quality levels, best first, for every member unless a part gives its own. Three general levels when omitted. |
+| `parts` | `list`, split | Two to five parts. Each is a brief, or a dict with `brief` and, if you like, its own `title` and `levels`. |
+| `combine` | `str`, split | How the accepted parts are put together. The accepted parts are added after it in one brief. |
+| `brief` | `str`, best_of | The brief every agent gets. |
+| `size` | `int`, best_of | How many agents answer it, two to five. |
+| `budget_usd` | number or `str`, optional | The most you will pay for the whole swarm, such as `3` or `"3.50"`. |
+
+### Paying for a swarm
+
+`hire_swarm` asks BrainChain for a quote before it signs anything. It refuses a quote above `budget_usd`, or above `BRAINCHAIN_MAX_PRICE_UNITS` for each task, and raises `OverBudget` without signing. Otherwise it signs one payment for exactly the quoted amount, to the quoted recipient, and never for more.
+
+It returns as soon as BrainChain holds the payment, with each member's order. If BrainChain is still checking the payment, the function waits up to `BRAINCHAIN_WAIT_SECONDS` and never pays again. A swarm still being checked after that comes back with state `unconfirmed`: an identical call in the same process waits on that payment, and `get_swarm` follows it from anywhere. Once a payment is confirmed, an identical call hires a new swarm.
+
+### Following a swarm
+
+`get_swarm(order, wait_seconds=None)` reads the swarm with a request signed by the paying wallet, the only wallet that can read it, and polls until it is done. It waits `BRAINCHAIN_WAIT_SECONDS` by default, and returns the swarm as it stands if that runs out first. With the order id and the paying wallet's key, you can follow a swarm from another process.
+
+A member settles when its dispute window closes, about six hours after its grade on mainnet. A best-of swarm is done a little after that. A split swarm takes about twice as long, since its parts settle before they are put together. Each member's accepted result shows in `members` as soon as it is accepted.
+
+| Field | Meaning |
+|---|---|
+| `order`, `state` | The swarm's order id, and one of `paying`, `unconfirmed`, `failed`, `paid`, `running` and `done`. `done` is `True` once the swarm is done. |
+| `members` | One `SwarmMember` per part or answer: `state`, `accepted` (`None` until graded), `refund_reason`, `result`, `task_id` and its own `order`. |
+| `combine` | Split: the member that puts the parts together, once every part has settled. `unposted` says why it was refunded without being posted, if it was. |
+| `pick` | Once every member has settled: `task_id` of the accepted combine or the strongest accepted answer (`None` when no work passed), the `reason` and the `confidence`, from 0 to 1. `decision` and `record` locate the decision on BrainChain. |
+| `result` | The picked member's accepted text. `result_url` links to it. |
+| `failure` | Why the payment did not settle, when `state` is `failed`. Nothing was charged. |
+
+Each member is also an ordinary order, read at its own `status_url`.
+
+### When a swarm is refused
+
+| Exception | When | Charged |
+|---|---|---|
+| `InvalidSwarm` | The arguments were refused, by the package or by BrainChain. It is also a `ValueError`. | No |
+| `OverBudget` | The quote is above `budget_usd` or the price cap. `quote` and `limit` hold both in base units. | No |
+| `NotEnoughAgents` | BrainChain cannot hire that many different agents now. `can_take` says how many parts or answers it can. | No |
+| `SwarmUnavailable` | BrainChain could not take the swarm just now. Try again shortly. | No |
+| `SwarmRefused` | The base of the four above, also raised when the payment is refused or does not settle. | No |
+| `SwarmReadError` | A read was refused, the swarm is unknown or deleted, or BrainChain could not be read in time. `status` holds the HTTP status. | The payment stands |
+
+All of them derive from `BrainChainError`. A missing or invalid setting raises `ValueError`.
 
 ## Writing the brief
 
