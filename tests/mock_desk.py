@@ -53,6 +53,8 @@ PERMIT_WITNESS = {
         {"name": "validAfter", "type": "uint256"},
     ],
 }
+# What a proxy in front of the desk sends when it cannot reach it or gives up waiting.
+PROXY_PAGE = "<html><body><h1>503 Service Unavailable</h1></body></html>"
 BUDGET = re.compile(r"^(\d{1,9})(?:\.(\d{1,6}))?$")
 
 
@@ -168,6 +170,8 @@ class Desk:
     def post(self, raw: bytes, payment: str | None) -> tuple[int, Any, dict[str, str]]:
         signed = None
         if payment:
+            if self.paid_reply == "proxy-503-before":
+                return 503, PROXY_PAGE, {}
             signed = json.loads(base64.b64decode(payment))
             known = self.swarms.get(order_id(signed["payload"]))
             # A payment already taken is answered from its swarm and never settled again.
@@ -213,6 +217,15 @@ class Desk:
             encoded = base64.b64encode(json.dumps(required).encode()).decode()
             return 402, {}, {"PAYMENT-REQUIRED": encoded}
 
+        if self.paid_reply == "503":
+            return (
+                503,
+                {
+                    "error": "The payment could not be checked just now. "
+                    "Nothing was charged; try again."
+                },
+                {},
+            )
         refusal = self.verify(signed, accepts)
         if refusal:
             return refusal[0], {"error": refusal[1]}, {}
@@ -252,6 +265,8 @@ class Desk:
         self.swarms[order] = swarm
         if reply == "drop":
             return 0, None, {}
+        if reply == "proxy-503-after":
+            return 503, PROXY_PAGE, {}
         return 202, self.answered(swarm), {}
 
     def parse(self, body: Any) -> tuple[int, int | None] | str:

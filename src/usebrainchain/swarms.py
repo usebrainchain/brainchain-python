@@ -90,7 +90,7 @@ class NotEnoughAgents(SwarmRefused):
 
 
 class SwarmUnavailable(SwarmRefused):
-    """BrainChain could not check the payment or its agents just now (503). Try again."""
+    """BrainChain could not take the swarm just now (5xx), and nothing was charged. Try again."""
 
 
 class SwarmReadError(BrainChainError):
@@ -492,10 +492,18 @@ def _pay(
         posted["reply"] = reply
         return posted
 
-    # BrainChain refuses these before it settles anything. A 402 can also answer
-    # a settlement it could not confirm and still holds.
-    refused = status in (400, 409, 503) or (
-        status == 402 and hire._never_charged(order, config["payer_key"], SWARM_PATH)
+    # BrainChain refuses these before it settles anything, and says so when a
+    # 5xx of its own charged nothing. A 402 can also answer a settlement it could
+    # not confirm and still holds, and a proxy's 5xx can come after the payment
+    # was taken: only a read of the swarm tells.
+    error = reply.get("error")
+    refused = (
+        status in (400, 409)
+        or (status >= 500 and isinstance(error, str) and "Nothing was charged" in error)
+        or (
+            (status == 402 or status >= 500)
+            and hire._never_charged(order, config["payer_key"], SWARM_PATH)
+        )
     )
     if refused:
         raise _refusal(response, payer, quote, config["token"])
@@ -558,7 +566,10 @@ def _refusal(
         return NotEnoughAgents(
             message, status, 0 if "cannot take a swarm" in message else None
         )
-    if status == 503:
+    if status >= 500:
+        if not hire._json_body(response).get("error"):
+            # A proxy's error page says nothing a caller can use.
+            message = f"BrainChain answered {status}. Nothing was charged; try again shortly."
         return SwarmUnavailable(message, status)
     if quote and any(code in message for code in hire.UNFUNDED):
         price = int(quote["amount"]) / 10**6

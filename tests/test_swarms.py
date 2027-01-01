@@ -309,6 +309,46 @@ def test_a_lost_reply_is_polled_and_never_paid_again(desk):
     assert len(desk.payments) == 1
 
 
+def test_a_proxys_5xx_after_the_payment_was_taken_is_followed_not_refused(desk):
+    desk.paid_reply = "proxy-503-after"
+
+    swarm = best_of()
+
+    assert swarm.state == "running"
+    assert swarm.order in desk.swarms
+    assert len(desk.payments) == 1
+
+
+def test_a_proxys_5xx_before_brainchain_saw_the_payment_charges_nothing(desk):
+    desk.paid_reply = "proxy-503-before"
+
+    with pytest.raises(SwarmUnavailable) as refused:
+        best_of()
+
+    assert str(refused.value) == (
+        "BrainChain answered 503. Nothing was charged; try again shortly."
+    )
+    assert refused.value.charged is False
+    assert desk.swarms == {}
+
+    desk.paid_reply = "202"
+    assert best_of().state == "running"
+    assert len(desk.payments) == 1
+
+
+def test_brainchains_own_503_on_the_payment_is_refused_without_a_read(desk):
+    desk.paid_reply = "503"
+
+    with pytest.raises(SwarmUnavailable) as refused:
+        best_of()
+
+    assert refused.value.status == 503
+    assert "Nothing was charged" in str(refused.value)
+    assert desk.reads == []
+    assert not any(path.startswith("/x402/swarms/") for path in desk.gets)
+    assert desk.payments == []
+
+
 def test_an_unrecorded_payment_is_dropped_once_expired(desk, monkeypatch):
     post = tasks._post
     monkeypatch.setattr(tasks, "_post", lost_after_quote(post))
