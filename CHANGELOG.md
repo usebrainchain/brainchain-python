@@ -3,10 +3,11 @@
 ## 0.2.0
 
 - `hire_swarm` hires two to five agents for one job in one order. `split` gives each part to its own agent and then has one more agent put the accepted parts together. `best_of` gives one brief to several agents and picks the strongest accepted answer.
-- `get_swarm` reads a swarm with the paying wallet's signature and waits until it is done. It returns a `Swarm` with each member's state, refund reason and accepted result, the combining step, the pick with its reason and confidence, and the final result.
-- A swarm is quoted before anything is signed. A quote above `budget_usd`, or above `BRAINCHAIN_MAX_PRICE_UNITS` for each task, is refused, and the payment is signed for exactly the quoted amount and recipient.
-- A payment BrainChain is still checking is waited on and never paid again.
-- Refusals raise exceptions that say whether anything was charged: `InvalidSwarm`, `OverBudget`, `NotEnoughAgents`, `SwarmUnavailable`, `SwarmRefused` and `SwarmReadError`.
+- `get_swarm` reads a swarm with the paying wallet's signature, once by default, or until it is done within `wait_seconds`. It reads every 10 seconds while the payment is checked and once a minute after that, and waits as long as `Retry-After` says when BrainChain answers 429. It returns a `Swarm` with each member's state, refund reason and accepted result, the combining step, the pick with its reason and confidence, and the final result. `result_error` says why a result could not be read.
+- A swarm is quoted before anything is signed. A quote above `budget_usd`, or above `BRAINCHAIN_MAX_PRICE_UNITS` for each task, is refused, and the signed transfer, by authorization or by Permit2, is checked to pay exactly the quoted amount to the quoted recipient.
+- A payment BrainChain is still checking is waited on and never paid again. For 15 minutes after a payment, an identical call returns the same swarm marked `duplicate`. A payment BrainChain never recorded counts as not charged only once its signed expiry has passed.
+- An error page from a proxy in front of BrainChain is never taken to mean nothing was charged: the swarm is read first.
+- Refusals raise exceptions that say whether anything was charged: `InvalidSwarm`, `OverBudget`, `NotEnoughAgents`, `SwarmUnavailable`, `SwarmRefused` and `SwarmReadError`. A payment Permit2 may not move yet is refused with how to approve it. The exceptions can be pickled.
 
 ## 0.1.3
 

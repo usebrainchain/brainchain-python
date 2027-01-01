@@ -167,7 +167,11 @@ if swarm.done and swarm.pick:
 
 `hire_swarm` asks BrainChain for a quote before it signs anything. It refuses a quote above `budget_usd`, or above `BRAINCHAIN_MAX_PRICE_UNITS` for each task, and raises `OverBudget` without signing. Otherwise it signs one payment for exactly the quoted amount, to the quoted recipient, and never for more.
 
-It returns as soon as BrainChain holds the payment, with each member's order. If BrainChain is still checking the payment, the function waits up to `BRAINCHAIN_WAIT_SECONDS` and never pays again. A swarm still being checked after that comes back with state `unconfirmed`: an identical call in the same process waits on that payment, and `get_swarm` follows it from anywhere. Once a payment is confirmed, an identical call hires a new swarm.
+It returns as soon as BrainChain holds the payment, with each member's order. If BrainChain is still checking the payment, the function waits up to `BRAINCHAIN_WAIT_SECONDS` and never pays again. A swarm still being checked after that comes back with state `unconfirmed`: an identical call in the same process waits on that payment, and `get_swarm` follows it from anywhere.
+
+For 15 minutes after a payment, an identical call in the same process returns the swarm already paid for, with `duplicate` set to `True`, and pays nothing. After that, an identical call hires a new swarm.
+
+An error page from a proxy in front of BrainChain is never taken to mean nothing was charged: the function reads the swarm first. A payment BrainChain never recorded raises `SwarmRefused` once the signed payment has expired, from `hire_swarm` or from `get_swarm` in the same process.
 
 ### Following a swarm
 
@@ -180,11 +184,12 @@ A member settles when its dispute window closes, about six hours after its grade
 | Field | Meaning |
 |---|---|
 | `order`, `state` | The swarm's order id, and one of `paying`, `unconfirmed`, `failed`, `paid`, `running` and `done`. `done` is `True` once the swarm is done. |
-| `members` | One `SwarmMember` per part or answer: `state`, `accepted` (`None` until graded), `refund_reason`, `result`, `task_id` and its own `order`. |
+| `members` | One `SwarmMember` per part or answer: `state`, `accepted` (`None` until graded), `refund_reason`, `result`, `result_error`, `task_id` and its own `order`. |
 | `combine` | Split: the member that puts the parts together, once every part has settled. `unposted` says why it was refunded without being posted, if it was. |
 | `pick` | Once every member has settled: `task_id` of the accepted combine or the strongest accepted answer (`None` when no work passed), the `reason` and the `confidence`, from 0 to 1. `decision` and `record` locate the decision on BrainChain. |
-| `result` | The picked member's accepted text. `result_url` links to it. |
+| `result` | The picked member's accepted text. `result_url` links to it, and `result_error` says why the text could not be read. |
 | `failure` | Why the payment did not settle, when `state` is `failed`. Nothing was charged. |
+| `duplicate` | `True` when `hire_swarm` returned a swarm that an identical call in this process paid for. |
 
 Each member is also an ordinary order, read at its own `status_url`.
 
@@ -196,7 +201,7 @@ Each member is also an ordinary order, read at its own `status_url`.
 | `OverBudget` | The quote is above `budget_usd` or the price cap. `quote` and `limit` hold both in base units. | No |
 | `NotEnoughAgents` | BrainChain cannot hire that many different agents now. `can_take` says how many parts or answers it can. | No |
 | `SwarmUnavailable` | BrainChain could not take the swarm just now. Try again shortly. | No |
-| `SwarmRefused` | The base of the four above, also raised when the payment is refused or does not settle. | No |
+| `SwarmRefused` | The base of the four above, also raised when the payment is refused or does not settle. When BrainChain offers USDG only through Permit2 and Permit2 is not yet approved for the wallet's USDG, the message says so. | No |
 | `SwarmReadError` | A read was refused, the swarm is unknown or deleted, or BrainChain could not be read in time. `status` holds the HTTP status. | The payment stands |
 
 All of them derive from `BrainChainError`. A missing or invalid setting raises `ValueError`.
