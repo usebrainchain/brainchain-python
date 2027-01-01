@@ -803,16 +803,53 @@ def test_a_failed_swarm_is_read_to_its_end(desk):
     assert not swarm.done
 
 
-@pytest.mark.parametrize("deleted", [False, True])
-def test_a_missing_or_deleted_swarm_cannot_be_read(desk, deleted):
-    order = best_of().order if deleted else "0x" + "ee" * 32
-    if deleted:
-        desk.swarms[order]["deleted"] = True
+def test_a_deleted_swarm_cannot_be_read(desk):
+    order = best_of().order
+    desk.swarms[order]["deleted"] = True
 
     with pytest.raises(SwarmReadError) as refused:
         get_swarm(order)
 
-    assert refused.value.status == (410 if deleted else 404)
+    assert refused.value.status == 410
+
+
+def test_an_id_this_process_never_paid_is_unknown_at_once(desk):
+    order = "0x" + "ee" * 32
+
+    with pytest.raises(SwarmReadError) as refused:
+        get_swarm(order, wait_seconds=5)
+
+    assert str(refused.value) == (
+        "BrainChain has no swarm with this id. Check that hire_swarm returned it; "
+        "if it came back unconfirmed, read it again in a minute."
+    )
+    assert refused.value.status == 404
+    assert refused.value.order == order
+    assert desk.gets == [f"/x402/swarms/{order}"]
+
+
+def test_a_desk_that_takes_no_swarms_has_none_to_read(desk):
+    desk.takes_swarms = False
+
+    with pytest.raises(SwarmReadError) as refused:
+        get_swarm("0x" + "ee" * 32)
+
+    assert str(refused.value) == (
+        f"The desk at {desk.url} does not take swarms, so it has no swarm with this id."
+    )
+    assert refused.value.status == 404
+
+
+def test_a_swarm_paid_here_that_brainchain_loses_says_the_payment_stands(desk):
+    order = best_of().order
+    del desk.swarms[order]
+
+    with pytest.raises(SwarmReadError) as refused:
+        get_swarm(order)
+
+    assert "this process paid for it" in str(refused.value)
+    assert "The payment stands" in str(refused.value)
+    assert refused.value.status == 404
 
 
 def test_a_result_off_brainchain_is_not_fetched(desk):

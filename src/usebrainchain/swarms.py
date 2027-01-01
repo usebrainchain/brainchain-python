@@ -44,6 +44,9 @@ NEVER_RECORDED = (
     "BrainChain never recorded the payment and it has expired, so nothing was charged."
 )
 
+# The desk's answer for a path it has no route for.
+NO_ROUTE = "Not found."
+
 NOT_TEXT = (
     "title, brief, combine and every part must be text, and levels a list "
     "of text, in valid UTF-8."
@@ -123,7 +126,11 @@ class SwarmUnavailable(SwarmRefused):
 
 
 class SwarmReadError(BrainChainError):
-    """A swarm could not be read. Whatever it was paid stands."""
+    """A swarm could not be read. Reading it charges nothing.
+
+    `status` is BrainChain's HTTP status, or None when there was none.
+    From hire_swarm, the swarm's payment stands.
+    """
 
     def __init__(self, message: str, status: int | None, order: str) -> None:
         super().__init__(message)
@@ -346,7 +353,7 @@ def get_swarm(order: str, wait_seconds: float = 0) -> Swarm:
             Nothing was charged.
         SwarmReadError: BrainChain refused the read, holds no swarm with
             that id, deleted it, or could not be read before the wait
-            ran out.
+            ran out. Reading charges nothing.
         ValueError: The order id or a setting is invalid.
     """
     if not isinstance(order, str) or not re.fullmatch(
@@ -356,9 +363,10 @@ def get_swarm(order: str, wait_seconds: float = 0) -> Swarm:
     order = order.strip().lower()
     config = hire._config()
     deadline = time.monotonic() + _seconds(wait_seconds)
-    # A payment this process sent may reach BrainChain later than this read.
     held = _held(order)
-    latest = None if held is None else _unread(held[1])
+    # A payment this process sent may reach BrainChain later than this read.
+    pending = held if held is not None and _unrecorded(held[1]) else None
+    latest = None if pending is None else _unread(pending[1])
 
     while True:
         status, view, retry_after = _read(order, config["payer_key"])
@@ -370,10 +378,10 @@ def get_swarm(order: str, wait_seconds: float = 0) -> Swarm:
         elif status in (400, 401, 403, 410):
             raise SwarmReadError(_read_refusal(status, view), status, order)
         elif status == 404 and "error" in view:
-            if held is None:
-                raise SwarmReadError(_read_refusal(status, view), status, order)
-            if hire._expired(held[1]):
-                _forget(*held)
+            if pending is None:
+                raise SwarmReadError(_missing(view, held is not None), status, order)
+            if hire._expired(pending[1]):
+                _forget(*pending)
                 raise SwarmRefused(NEVER_RECORDED)
 
         remaining = deadline - time.monotonic()
@@ -548,17 +556,18 @@ def _drop_lapsed() -> None:
 
 
 def _held(order: str) -> tuple[tuple[str, str, bytes], dict[str, Any]] | None:
-    """The payment this process sent for the order, while BrainChain may not have recorded it yet."""
+    """The payment this process sent for the order, while it holds it."""
     with _registry_lock:
         for key, posted in _swarms.items():
-            if (
-                posted["order"] == order
-                and not posted["settled"]
-                and posted["swarm"] is None
-            ):
+            if posted["order"] == order:
                 return key, posted
 
     return None
+
+
+def _unrecorded(posted: dict[str, Any]) -> bool:
+    """Whether BrainChain may not have recorded the payment yet."""
+    return not posted["settled"] and posted["swarm"] is None
 
 
 def _pay(
@@ -817,6 +826,26 @@ def _unread(posted: dict[str, Any]) -> Swarm:
 
 def _read_refusal(status: int, view: dict[str, Any]) -> str:
     return f"BrainChain answered {status}: {view.get('error') or 'no reason given'}"
+
+
+def _missing(view: dict[str, Any], paid: bool) -> str:
+    """Why BrainChain answered 404 for a swarm, whether or not this process paid for it."""
+    if paid:
+        return (
+            "BrainChain has no swarm with this id, though this process paid for it "
+            "and BrainChain took the payment. The payment stands: write to "
+            "hello@usebrainchain.com with the order id."
+        )
+    if str(view.get("error")).strip() == NO_ROUTE:
+        return (
+            f"The desk at {hire.BRAINCHAIN_URL} does not take swarms, so it has no "
+            "swarm with this id."
+        )
+
+    return (
+        "BrainChain has no swarm with this id. Check that hire_swarm returned it; "
+        "if it came back unconfirmed, read it again in a minute."
+    )
 
 
 def _swarm(view: dict[str, Any], order: str) -> Swarm:
