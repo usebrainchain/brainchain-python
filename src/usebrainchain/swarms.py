@@ -388,12 +388,7 @@ def get_swarm(order: str, wait_seconds: float = 0) -> Swarm:
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             if latest is None:
-                raise SwarmReadError(
-                    "BrainChain could not be read before the wait ran out"
-                    + (f" (last answer {status})." if status else "."),
-                    status or None,
-                    order,
-                )
+                raise SwarmReadError(_unanswered(status, view), status or None, order)
             return _with_results(latest)
 
         time.sleep(min(_pause(status, latest, retry_after), remaining))
@@ -829,6 +824,22 @@ def _unread(posted: dict[str, Any]) -> Swarm:
             "tasks": tasks if isinstance(tasks, int) else posted["tasks"],
         },
         posted["order"],
+    )
+
+
+def _unanswered(status: int, view: dict[str, Any]) -> str:
+    """Why no read answered before the wait ran out, in BrainChain's words when it gave any."""
+    said = view.get("error")
+    if not status:
+        return "BrainChain could not be read before the wait ran out."
+    if isinstance(said, str) and said.strip():
+        return (
+            "BrainChain could not be read before the wait ran out. "
+            f"Its last answer was {status}: {said.strip()}"
+        )
+
+    return (
+        f"BrainChain could not be read before the wait ran out (last answer {status})."
     )
 
 

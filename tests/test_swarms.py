@@ -370,6 +370,32 @@ def test_a_proxys_5xx_before_any_payment_charges_nothing(desk, monkeypatch, sign
     assert signings == []
 
 
+def test_brainchains_own_words_reach_the_caller_when_it_cannot_take_or_read_a_swarm(
+    desk, monkeypatch, signings
+):
+    closed = "BrainChain is paused for maintenance. Nothing was charged."
+
+    def answer(*args, **kwargs):
+        response = requests.Response()
+        response.status_code = 503
+        response._content = json.dumps({"error": closed}).encode()
+        return response
+
+    monkeypatch.setattr(tasks, "_post", answer)
+    with pytest.raises(SwarmUnavailable) as refused:
+        best_of()
+    assert str(refused.value) == f"BrainChain answered 503: {closed}"
+    assert signings == []
+
+    monkeypatch.setattr(tasks, "_signed_get", answer)
+    with pytest.raises(SwarmReadError) as unread:
+        get_swarm("0x" + "ab" * 32)
+    assert str(unread.value) == (
+        f"BrainChain could not be read before the wait ran out. Its last answer was 503: {closed}"
+    )
+    assert unread.value.status == 503
+
+
 def test_a_proxys_5xx_is_possibly_charged_until_the_payment_expires(
     desk, monkeypatch, signings
 ):
@@ -762,9 +788,13 @@ def test_reads_refused_for_too_many_until_the_wait_ends_raise(desk):
     order = best_of().order
     desk.throttle = ["1"]
 
-    with pytest.raises(SwarmReadError, match="last answer 429") as refused:
+    with pytest.raises(SwarmReadError) as refused:
         get_swarm(order)
 
+    assert str(refused.value) == (
+        "BrainChain could not be read before the wait ran out. "
+        "Its last answer was 429: Too many requests. Try again in a minute."
+    )
     assert refused.value.status == 429
 
 
