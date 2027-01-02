@@ -133,18 +133,39 @@ There are two modes.
 Picking the best answer is free.
 
 ```python
-from usebrainchain import get_swarm, hire_swarm
+import sys
 
-swarm = hire_swarm(
-    title="Name a note-taking app",
-    mode="best_of",
-    brief="Suggest one name for a note-taking app for researchers, with a sentence on why it fits.",
-    size=3,
-    budget_usd=3,
+from usebrainchain import (
+    InvalidSwarm,
+    OverBudget,
+    SwarmReadError,
+    SwarmRefused,
+    SwarmsNotOffered,
+    get_swarm,
+    hire_swarm,
 )
-print(swarm.order, swarm.state)
 
-swarm = get_swarm(swarm.order, wait_seconds=8 * 60 * 60)
+try:
+    swarm = hire_swarm(
+        title="Name a note-taking app",
+        mode="best_of",
+        brief="Suggest one name for a note-taking app for researchers, with a sentence on why it fits.",
+        size=3,
+        budget_usd=3,
+    )
+    print(swarm.order, swarm.state)
+    swarm = get_swarm(swarm.order, wait_seconds=8 * 60 * 60)
+except InvalidSwarm as error:
+    sys.exit(f"Change the swarm: {error}")
+except OverBudget as error:
+    sys.exit(f"Over budget: {error}")
+except SwarmsNotOffered as error:
+    sys.exit(str(error))
+except SwarmRefused as error:
+    sys.exit(f"Not hired: {error}")
+except SwarmReadError as error:
+    sys.exit(f"Could not read the swarm: {error}")
+
 if swarm.done and swarm.pick:
     print(swarm.pick.reason)
     print(swarm.result)
