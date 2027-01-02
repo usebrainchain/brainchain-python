@@ -101,7 +101,7 @@ Character limits count UTF-16 units, so most emoji count as two. The whole task 
 
 ## What it returns
 
-A JSON string, on failure too: the function does not raise. Replies about a paid task carry its `order` id and its `status_url`. The package reads the order with a request signed by the paying wallet: from BrainChain's privacy update in December 2026, only that wallet can read it.
+A JSON string, on failure too: the function does not raise. Replies about a paid task carry its `order` id and its `status_url`. The package reads the order with a request signed by the paying wallet, the only wallet BrainChain lets read it.
 
 | Reply | Meaning |
 |---|---|
@@ -194,7 +194,7 @@ It returns as soon as BrainChain holds the payment, with each member's order. If
 
 For 15 minutes after a payment, an identical call in the same process returns the swarm already paid for, with `duplicate` set to `True`, and pays nothing. After that, an identical call hires a new swarm.
 
-An error page from a proxy in front of BrainChain is never taken to mean nothing was charged. The swarm comes back `unconfirmed` until BrainChain records the payment. A payment it never records raises `SwarmRefused` once the signed payment has expired, from `hire_swarm` or from `get_swarm` in the same process.
+If the payment is answered with an error page that did not come from BrainChain, such as a gateway timeout, the payment may still have gone through. `hire_swarm` waits up to `BRAINCHAIN_WAIT_SECONDS` for BrainChain to record it, and returns the swarm as `unconfirmed` if it has not: follow it with `get_swarm` rather than hiring it again. If BrainChain never records the payment, `hire_swarm` or `get_swarm` in the same process raises `SwarmRefused` once the signed payment has expired, and nothing was charged.
 
 ### Following a swarm
 
