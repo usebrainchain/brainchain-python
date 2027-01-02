@@ -1,4 +1,4 @@
-"""A stand-in for BrainChain's desk at /x402/swarms, as brainchain-app's desk.ts serves it.
+"""A stand-in for the swarm routes BrainChain's desk serves at /x402/swarms.
 
 It quotes with a real x402 402, listing USDG by Permit2 first as the desk
 does, checks each payment's EIP-3009 or Permit2 signature, amount and

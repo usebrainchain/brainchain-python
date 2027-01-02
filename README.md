@@ -181,7 +181,7 @@ An error page from a proxy in front of BrainChain is never taken to mean nothing
 
 While BrainChain checks the payment, `get_swarm` reads every 10 seconds; once the swarm runs, once a minute. BrainChain answers up to 60 reads a minute from one address, so a process can follow dozens of swarms at once. When BrainChain asks for fewer reads (429), the next read waits as long as the reply's `Retry-After` says.
 
-A member settles when its dispute window closes, about six hours after its grade on mainnet. A best-of swarm is done a little after that. A split swarm takes about twice as long, since its parts settle before they are put together. Each member's accepted result shows in `members` as soon as it is accepted.
+A member settles when its dispute window closes, so a best-of swarm is done about one window after it is hired and a split about two, since its parts are put together once every part has settled. Each member's accepted result shows in `members` as soon as it is accepted.
 
 | Field | Meaning |
 |---|---|
