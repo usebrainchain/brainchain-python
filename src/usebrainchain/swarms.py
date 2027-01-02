@@ -416,8 +416,13 @@ def _swarm_body(
             raise InvalidSwarm(
                 "A split swarm takes parts and combine, not brief or size."
             )
-        if parts is None or combine is None:
-            raise InvalidSwarm("A split swarm needs parts and combine.")
+        missing = [
+            name
+            for name, value in (("parts", parts), ("combine", combine))
+            if value is None
+        ]
+        if missing:
+            raise InvalidSwarm(f"A split swarm needs {' and '.join(missing)}.")
         if not isinstance(parts, (list, tuple)):
             raise InvalidSwarm("parts must be a list of parts.")
         if not FEWEST <= len(parts) <= MOST:
@@ -432,8 +437,11 @@ def _swarm_body(
             raise InvalidSwarm(
                 "A best_of swarm takes brief and size, not parts or combine."
             )
-        if brief is None or size is None:
-            raise InvalidSwarm("A best_of swarm needs brief and size.")
+        missing = [
+            name for name, value in (("brief", brief), ("size", size)) if value is None
+        ]
+        if missing:
+            raise InvalidSwarm(f"A best_of swarm needs {' and '.join(missing)}.")
         if (
             isinstance(size, bool)
             or not isinstance(size, int)

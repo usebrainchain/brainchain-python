@@ -997,6 +997,33 @@ def test_a_best_of_takes_two_to_five_answers(desk, size):
 
 
 @pytest.mark.parametrize(
+    "hire, missing, message",
+    [
+        (split, {"parts": None}, "A split swarm needs parts."),
+        (split, {"combine": None}, "A split swarm needs combine."),
+        (
+            split,
+            {"parts": None, "combine": None},
+            "A split swarm needs parts and combine.",
+        ),
+        (best_of, {"brief": None}, "A best_of swarm needs brief."),
+        (best_of, {"size": None}, "A best_of swarm needs size."),
+        (
+            best_of,
+            {"brief": None, "size": None},
+            "A best_of swarm needs brief and size.",
+        ),
+    ],
+)
+def test_a_swarm_names_the_arguments_its_mode_is_missing(desk, hire, missing, message):
+    with pytest.raises(InvalidSwarm) as refused:
+        hire(**missing)
+
+    assert str(refused.value) == message
+    assert desk.quotes == 0
+
+
+@pytest.mark.parametrize(
     "budget, message",
     [
         (
