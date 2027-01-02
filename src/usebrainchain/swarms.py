@@ -469,8 +469,7 @@ def _swarm_body(
         shorten = "the parts or the combine" if mode == "split" else "the brief"
         raise InvalidSwarm(
             f"The swarm is {len(body):,} bytes as JSON; the limit is "
-            f"{MAX_SWARM_BYTES:,}, so that it fits in the 160 KiB BrainChain reads "
-            f"in one request. Shorten {shorten}."
+            f"{MAX_SWARM_BYTES:,}. Shorten {shorten}."
         )
 
     return body, tasks

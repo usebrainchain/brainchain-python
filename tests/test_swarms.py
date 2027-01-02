@@ -1070,8 +1070,7 @@ def padded_split(fill, each):
 def too_big(size, mode="split"):
     shorten = "the parts or the combine" if mode == "split" else "the brief"
     return (
-        f"The swarm is {size:,} bytes as JSON; the limit is 163,776, so that it fits "
-        f"in the 160 KiB BrainChain reads in one request. Shorten {shorten}."
+        f"The swarm is {size:,} bytes as JSON; the limit is 163,776. Shorten {shorten}."
     )
 
 
