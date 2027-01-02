@@ -447,7 +447,7 @@ def test_an_unrecorded_payment_is_dropped_once_expired(desk, monkeypatch):
 
 
 def test_an_unrecorded_payment_is_held_until_the_signed_expiry(desk, monkeypatch):
-    # An offer without a time limit is signed for an hour, whatever the offer says.
+    # x402 signs an offer with no time limit (0) for an hour.
     monkeypatch.setattr(tasks, "_post", lost_after_quote(tasks._post))
     monkeypatch.setenv("BRAINCHAIN_WAIT_SECONDS", "0")
     desk.valid_seconds = 0
@@ -530,10 +530,10 @@ def test_a_desk_that_takes_no_swarms_is_refused_before_signing(
         best_of() if mode == "best_of" else split()
 
     assert str(refused.value) == (
-        f"The desk at {desk.url} does not take swarms, so nothing was signed. "
-        f"Nothing was charged. Post {alone} with hire_on_brainchain instead."
+        f"The desk at {desk.url} does not take swarms, so nothing was signed or "
+        f"charged. Post {alone} with hire_on_brainchain instead."
     )
-    # Retrying on SwarmUnavailable must never retry this.
+    # A caller that retries SwarmUnavailable must not retry this.
     assert not isinstance(refused.value, SwarmUnavailable)
     assert isinstance(refused.value, SwarmRefused)
     assert refused.value.status == 404

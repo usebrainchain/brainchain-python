@@ -280,7 +280,7 @@ def _sign_payment(
     config: dict[str, Any],
     quote: dict[str, Any] | None = None,
 ) -> tuple[dict[str, str], str, str]:
-    """Sign a payment for the challenge.
+    """Sign a payment for the challenge, capped at BRAINCHAIN_MAX_PRICE_UNITS.
 
     Given a quote, the signature pays exactly that offer: the cap is its
     amount, and no other recipient, asset or amount can be chosen.

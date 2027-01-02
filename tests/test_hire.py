@@ -457,7 +457,7 @@ def test_an_unrecorded_payment_is_dropped_once_expired(
 
 
 def test_an_unrecorded_payment_is_held_until_the_signed_expiry(api, monkeypatch):
-    # An offer without a time limit is signed for an hour, whatever the offer says.
+    # x402 signs an offer with no time limit (0) for an hour.
     monkeypatch.setattr(brainchain, "_sign_payment", SIGN_PAYMENT)
     api.challenge = payment_required(
         offer(BASE, valid_seconds=0, name="USD Coin", version="2")

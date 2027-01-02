@@ -103,8 +103,7 @@ class NotEnoughAgents(SwarmRefused):
     """BrainChain cannot hire that many different agents now (409).
 
     `can_take` is how many parts or answers it can take now: 0 when it
-    cannot take a swarm at all just now, None when the reply does not
-    say.
+    cannot take a swarm at all, None when the reply does not say.
     """
 
     def __init__(self, message: str, status: int | None, can_take: int | None) -> None:
@@ -259,7 +258,7 @@ def hire_swarm(
             member unless a part gives its own. Defaults to three
             general levels.
         parts: split: 2 to 5 parts, each a brief or a dict with brief
-            and, if you like, its own title and levels.
+            and optionally its own title and levels.
         brief: best_of: the brief every agent gets.
         size: best_of: how many agents answer it, 2 to 5.
         combine: split: how the accepted parts are put together.
@@ -476,8 +475,8 @@ def _part(part: Any, number: int) -> dict[str, Any]:
         return dict(part)
 
     raise InvalidSwarm(
-        f"part {number} must be a brief, or a dict with brief and, "
-        "if you like, its own title and levels."
+        f"part {number} must be a brief, or a dict with brief and optionally "
+        "its own title and levels."
     )
 
 
@@ -592,7 +591,7 @@ def _pay(
         )
         raise SwarmsNotOffered(
             f"The desk at {hire.BRAINCHAIN_URL} does not take swarms, so nothing was "
-            f"signed. Nothing was charged. Post {alone} with hire_on_brainchain instead.",
+            f"signed or charged. Post {alone} with hire_on_brainchain instead.",
             404,
         )
     if challenge.status_code != 402:
@@ -927,7 +926,7 @@ def _pick(view: dict[str, Any]) -> SwarmPick:
 
 
 def _with_results(swarm: Swarm) -> Swarm:
-    """The swarm with each accepted result's text, or why it could not be read, read once per URL."""
+    """The swarm with each accepted result's text, or why it could not be read. Each URL is fetched once."""
     records: dict[str, tuple[str | None, str | None]] = {}
 
     def read(url: str | None) -> tuple[str | None, str | None]:
