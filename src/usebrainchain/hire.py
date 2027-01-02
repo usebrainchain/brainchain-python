@@ -16,6 +16,8 @@ from x402.mechanisms.evm.exact.register import register_exact_evm_client
 
 BRAINCHAIN_URL = "https://brain.usebrainchain.com"
 
+TASK_PATH = "/x402/tasks"
+
 # BrainChain's own chain, which a signed read of an order names.
 BRAINCHAIN_CHAIN_ID = 274663
 
@@ -42,8 +44,8 @@ DEFAULT_LEVELS = [
 
 POLL_SECONDS = 10
 
-# How long a signed payment is valid when the offer names no limit.
-PAYMENT_VALID_SECONDS = 300
+# Room for this machine's clock to run ahead of the chain's when a signed payment expires.
+CLOCK_SKEW_SECONDS = 60
 
 # How long one signed read of an order lasts; BrainChain takes at most a day.
 READ_VALID_SECONDS = 600
@@ -146,7 +148,7 @@ def _hire(
             "pending": True,
             "error": str(error),
             "order": posted["order"],
-            "status_url": f"{BRAINCHAIN_URL}/x402/tasks/{posted['order']}",
+            "status_url": f"{BRAINCHAIN_URL}{TASK_PATH}/{posted['order']}",
             "message": "The outcome could not be read. Call again "
             "with the same arguments in this process to keep waiting.",
         }
@@ -202,7 +204,7 @@ def _setting(name: str, default: str) -> str:
 
 
 def _post_task(config: dict[str, Any], body: bytes) -> dict[str, Any]:
-    url = f"{BRAINCHAIN_URL}/x402/tasks"
+    url = f"{BRAINCHAIN_URL}{TASK_PATH}"
 
     try:
         challenge = _post(url, body, {}, timeout=30)
@@ -219,16 +221,12 @@ def _post_task(config: dict[str, Any], body: bytes) -> dict[str, Any]:
     try:
         offer = _offer(challenge, config)
         headers, order, payer = _sign_payment(challenge, config)
+        expires = _valid_until(headers)
     except Exception as error:
         # Nothing has been sent yet.
         return {"error": str(error), "charged": False}
 
-    valid_seconds = offer.get("maxTimeoutSeconds", PAYMENT_VALID_SECONDS)
-    posted: dict[str, Any] = {
-        "order": order,
-        "expires_at": time.monotonic() + int(valid_seconds),
-        "settled": False,
-    }
+    posted: dict[str, Any] = {"order": order, "expires": expires, "settled": False}
 
     try:
         response = _post(url, body, headers, timeout=120)
@@ -256,9 +254,9 @@ def _post_task(config: dict[str, Any], body: bytes) -> dict[str, Any]:
     return posted
 
 
-def _never_charged(order: str, payer_key: str) -> bool:
+def _never_charged(order: str, payer_key: str, path: str = TASK_PATH) -> bool:
     """Whether BrainChain holds no order for the payment, or gave it up."""
-    status, view = _read_order(order, payer_key)
+    status, view = _read_order(order, payer_key, path)
 
     return (status == 404 and "error" in view) or (
         status == 200 and view.get("state") == "failed"
@@ -278,14 +276,22 @@ def _post(
 
 
 def _sign_payment(
-    challenge: requests.Response, config: dict[str, Any]
+    challenge: requests.Response,
+    config: dict[str, Any],
+    quote: dict[str, Any] | None = None,
 ) -> tuple[dict[str, str], str, str]:
+    """Sign a payment for the challenge, capped at BRAINCHAIN_MAX_PRICE_UNITS.
+
+    Given a quote, the signature pays exactly that offer: the cap is its
+    amount, and no other recipient, asset or amount can be chosen.
+    """
     try:
         account = Account.from_key(config["payer_key"])
     except (TypeError, ValueError) as error:
         raise ValueError(
             "BRAINCHAIN_PAYER_KEY is not a valid wallet private key."
         ) from error
+    cap = str(config["max_price"]) if quote is None else quote["amount"]
     client = x402ClientSync(lambda version, offers: _pick(offers))
     register_exact_evm_client(client, account, networks=config["network"])
     client.set_spend_controls(
@@ -294,11 +300,15 @@ def _sign_payment(
                 {
                     "network": config["network"],
                     "asset": config["asset"],
-                    "max_amount_per_payment": str(config["max_price"]),
+                    "max_amount_per_payment": cap,
                 }
             ]
         }
     )
+    if quote is not None:
+        client.register_policy(
+            lambda version, offers: [o for o in offers if _is_quote(o, quote)]
+        )
 
     http_client = x402HTTPClientSync(client)
     required = http_client.get_payment_required_response(challenge.headers.get)
@@ -306,9 +316,86 @@ def _sign_payment(
         client.create_payment_payload(required)
     )
 
-    signed = json.loads(base64.b64decode(next(iter(headers.values()))))
+    signed = _signed(headers)
+    if quote is not None and not _pays_quote(signed, quote):
+        raise ValueError("The signed payment does not match BrainChain's quote.")
 
     return headers, _order_id(signed["payload"]), account.address
+
+
+def _signed(headers: dict[str, str]) -> dict[str, Any]:
+    """The payment a signed payment header carries."""
+    signed: dict[str, Any] = json.loads(base64.b64decode(next(iter(headers.values()))))
+
+    return signed
+
+
+def _valid_until(headers: dict[str, str]) -> int:
+    """When the signed payment expires, in Unix seconds, as the payment itself says."""
+    payload = _signed(headers).get("payload") or {}
+    authorization = payload.get("authorization") or {}
+    permit = payload.get("permit2Authorization") or {}
+    until = str(authorization.get("validBefore", permit.get("deadline", "")))
+    if not until.isdigit():
+        raise ValueError(
+            "The signed payment does not say when it expires, so it was not sent."
+        )
+
+    return int(until)
+
+
+def _expired(posted: dict[str, Any]) -> bool:
+    """Whether the signed payment has expired, so BrainChain can no longer take it."""
+    expires: int = posted["expires"]
+
+    return time.time() > expires + CLOCK_SKEW_SECONDS
+
+
+def _is_quote(offer: Any, quote: dict[str, Any]) -> bool:
+    return bool(
+        offer.scheme == quote["scheme"]
+        and offer.network == quote["network"]
+        and offer.asset.lower() == quote["asset"].lower()
+        and offer.pay_to.lower() == quote["payTo"].lower()
+        and offer.get_amount() == quote["amount"]
+        and (offer.extra or {}) == (quote.get("extra") or {})
+    )
+
+
+def _pays_quote(signed: dict[str, Any], quote: dict[str, Any]) -> bool:
+    """Whether the signed transfer itself, not only the offer it names, pays the quote."""
+    accepted = signed.get("accepted") or {}
+    payload = signed.get("payload") or {}
+    asset = quote["asset"].lower()
+    pay_to = quote["payTo"].lower()
+    amount = quote["amount"]
+
+    if not (
+        accepted.get("network") == quote["network"]
+        and str(accepted.get("asset", "")).lower() == asset
+        and str(accepted.get("payTo", "")).lower() == pay_to
+        and accepted.get("amount") == amount
+    ):
+        return False
+
+    # BrainChain settles a payload by Permit2 whenever it carries a Permit2 authorization.
+    if "authorization" in payload and "permit2Authorization" not in payload:
+        authorization = payload["authorization"] or {}
+        return bool(
+            str(authorization.get("to", "")).lower() == pay_to
+            and str(authorization.get("value", "")) == amount
+        )
+    if "permit2Authorization" in payload and "authorization" not in payload:
+        permit = payload["permit2Authorization"] or {}
+        permitted = permit.get("permitted") or {}
+        witness = permit.get("witness") or {}
+        return bool(
+            str(permitted.get("token", "")).lower() == asset
+            and str(permitted.get("amount", "")) == amount
+            and str(witness.get("to", "")).lower() == pay_to
+        )
+
+    return False
 
 
 def _order_id(payload: dict[str, Any]) -> str:
@@ -325,6 +412,22 @@ def _order_id(payload: dict[str, Any]) -> str:
 
 def _offer(challenge: requests.Response, config: dict[str, Any]) -> dict[str, Any]:
     """Pick the offer to pay and check its price against the cap."""
+    offer = _exact_offer(challenge, config)
+
+    if int(offer["amount"]) > config["max_price"]:
+        raise ValueError(
+            f"BrainChain asks {offer['amount']} base units of "
+            f"{config['token']}, above BRAINCHAIN_MAX_PRICE_UNITS "
+            f"({config['max_price']})."
+        )
+
+    return offer
+
+
+def _exact_offer(
+    challenge: requests.Response, config: dict[str, Any], paid_for: str = "tasks"
+) -> dict[str, Any]:
+    """The exact offer on the configured chain and token that the payment would take."""
     try:
         required = json.loads(base64.b64decode(challenge.headers["PAYMENT-REQUIRED"]))
         offers = [
@@ -339,16 +442,9 @@ def _offer(challenge: requests.Response, config: dict[str, Any]) -> dict[str, An
         raise ValueError("BrainChain's payment request could not be read.") from error
 
     if not offers:
-        raise ValueError(f"BrainChain does not take {config['token']} for tasks.")
+        raise ValueError(f"BrainChain does not take {config['token']} for {paid_for}.")
 
     offer: dict[str, Any] = _pick(offers)
-
-    if int(offer["amount"]) > config["max_price"]:
-        raise ValueError(
-            f"BrainChain asks {offer['amount']} base units of "
-            f"{config['token']}, above BRAINCHAIN_MAX_PRICE_UNITS "
-            f"({config['max_price']})."
-        )
 
     return offer
 
@@ -370,7 +466,7 @@ def _pick(offers: list[Any]) -> Any:
 def _wait_for_outcome(
     posted: dict[str, Any], payer_key: str, wait_seconds: int
 ) -> dict[str, Any]:
-    status_url = f"{BRAINCHAIN_URL}/x402/tasks/{posted['order']}"
+    status_url = f"{BRAINCHAIN_URL}{TASK_PATH}/{posted['order']}"
     reference = {"order": posted["order"], "status_url": status_url}
     deadline = time.monotonic() + wait_seconds
 
@@ -396,7 +492,7 @@ def _wait_for_outcome(
 
         # BrainChain saves an order before settling it; a host's own 404 proves nothing.
         unrecorded = status == 404 and "error" in view and not posted["settled"]
-        if unrecorded and time.monotonic() > posted["expires_at"]:
+        if unrecorded and _expired(posted):
             return {
                 "accepted": False,
                 "charged": False,
@@ -470,28 +566,38 @@ def _accepted(result_url: str, task_id: Any) -> dict[str, Any]:
     return {**reply, "result_url": result_url}
 
 
-def _read_order(order: str, payer_key: str) -> tuple[int, dict[str, Any]]:
-    """Read an order as the wallet that paid: BrainChain answers it to that wallet alone."""
-    try:
-        response = requests.get(
-            f"{BRAINCHAIN_URL}/x402/tasks/{order}",
-            headers=_signed_read(order, payer_key),
-            timeout=30,
-            allow_redirects=False,
-        )
-    except requests.RequestException:
+def _read_order(
+    order: str, payer_key: str, path: str = TASK_PATH
+) -> tuple[int, dict[str, Any]]:
+    response = _signed_get(order, payer_key, path)
+    if response is None:
         return 0, {}
 
     return response.status_code, _json_body(response)
 
 
-def _signed_read(order: str, payer_key: str) -> dict[str, str]:
+def _signed_get(
+    order: str, payer_key: str, path: str = TASK_PATH
+) -> requests.Response | None:
+    """Read an order as the wallet that paid: BrainChain answers it to that wallet alone."""
+    try:
+        return requests.get(
+            f"{BRAINCHAIN_URL}{path}/{order}",
+            headers=_signed_read(order, payer_key, path),
+            timeout=30,
+            allow_redirects=False,
+        )
+    except requests.RequestException:
+        return None
+
+
+def _signed_read(order: str, payer_key: str, path: str = TASK_PATH) -> dict[str, str]:
     """Sign a read of the order with the paying wallet (EIP-191), valid for READ_VALID_SECONDS."""
     order = order.lower()
     expires = int(time.time()) + READ_VALID_SECONDS
     message = (
         f"BrainChain read v1\nchain {BRAINCHAIN_CHAIN_ID}\norder {order}\n"
-        f"route GET /x402/tasks/{order}\nexpires {expires}"
+        f"route GET {path}/{order}\nexpires {expires}"
     )
     signed = Account.from_key(payer_key).sign_message(encode_defunct(text=message))
 

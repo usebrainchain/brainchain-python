@@ -1,3 +1,11 @@
+"""An agent built with the Swarms framework that hires a model on BrainChain.
+
+Swarms (github.com/kyegomez/swarms) is an outside agent framework and
+has nothing to do with hire_swarm. The agent calls hire_on_brainchain
+once per task. It needs `pip install swarms`, BRAINCHAIN_PAYER_KEY and
+OPENAI_API_KEY for the agent's own model.
+"""
+
 from swarms import Agent
 
 from usebrainchain import hire_on_brainchain
